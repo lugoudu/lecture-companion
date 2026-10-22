@@ -14,7 +14,7 @@ models/
 fixtures/*.wav
 .session_meta.json
 # Environments, caches and builds
-.venv/
+.venv
 __pycache__/
 *.py[cod]
 .DS_Store
