@@ -19,7 +19,7 @@ open "native/.build/课堂伴侣 Native Preview.app"
 
 | 变量 | 作用 |
 |---|---|
-| `LC_MODE=live` | 不传 `--demo`，接真实麦克风/模型（默认 demo） |
+| `LC_MODE=live` | 接真实麦克风/模型（默认真实模式；测试用 `LC_MODE=demo`） |
 | `LC_AUTOSTART=1` | 后端 ready 后自动点「开始」，便于无人值守截图 |
 | `LC_SMOKE=1` | 端到端自检：开始→转写→暂停→继续→结束→退出，末行 `SMOKE OK` |
 | `LC_SNAPSHOT=/tmp/x.png` | 把窗口内容渲染成 PNG 后退出（进程内 `cacheDisplay`，免屏幕录制权限） |

@@ -1,71 +1,61 @@
-# 课堂伴侣 · 高级机器学习
+# 课堂伴侣 · Native Preview
 
-面向非计算机背景研究生的课堂辅助应用：实时转写 → 理解概念 → 标记疑问 → 结合原句追问 → 课后复习。
+当前主线是 **SwiftUI/AppKit 外壳 + 本机 Python 后端 + WKWebView 阅读页**。
+本机转写与录音保存，按需调用 GLM / DeepSeek 解释；原生预览版仍在迭代。
 
-## 使用
+## 日常开发
 
-打开原来的「课堂伴侣.app」即可。应用启动后开始录音；顶栏可暂停，点击「结束课堂」停止录音并整理笔记。结束后窗口继续保留，可以继续追问和复习。再次启动应用会新建课堂。
-
-本次更新以电脑端为主：默认白色底色，概念采用标题、留白和分隔线；左侧理解辅助，右侧课堂转写。字号在设置中调整。右侧「跟随最新」可随时切换，点击原句时间可定位并高亮。
-
-## 学习流程
-
-- **这里没懂**：保存当前原句和近期上下文。正在识别的内容也能先标记，成句后自动关联。
-- **再解释一下**：围绕概念追问，可选更简单、举例、解释公式、联系前文，也可以自行输入问题。
-- **加入复习**：概念和课堂位置一起保存。待复习页可勾选掌握，保留所有追问记录。
-- **课后总结**：自动助教开启时，结束课堂后按段整理整节课，再生成本讲主线和个人疑问回顾；超长课程不再截取前 20,000 字符。
-- **历史课堂**：可查看升级后保存的课堂、疑问、解释和掌握状态。目前历史课堂为只读；新课堂可正常进行。
-- **导出笔记**：下载 Markdown，包括课堂主线、疑问及追问、去重概念及出现位置、逐字稿。
-
-转写可能误听，解释须结合课堂原句核对。词典现在包含 157 条，新增优化器、学习率、warmup、WSD、batch size、训练精度等主题。跨句匹配保留，但前一句已命中的词不会被误记为下一句的新出现位置。
-
-## AI 服务设置
-
-在「设置」中选择 **GLM** 或 **DeepSeek**，填写接口地址、模型和 API Key；可先测试连接再保存。两家配置独立保存，切换服务不会覆盖另一家的密钥。密钥框留空保留已保存的密钥。
-
-- GLM 原有 `config.json` 中的 `llm` 配置自动兼容；不会自动修改现有接口地址。界面提供套餐地址和按量地址的快捷填入。
-- GLM 套餐地址：`https://open.bigmodel.cn/api/coding/paas/v4`。是否可用、适用额度，以服务方规则和返回结果为准。
-- DeepSeek 默认地址：`https://api.deepseek.com`；默认模型 `deepseek-flash`，模型名可修改。
-- 自动解释按约 500 字或 90 秒触发；手动追问可独立使用已经配置的服务。
-- 语音识别在本机运行，AI 解释和总结将相关转写发送给选中的云端服务。
-- API Key 不通过 `/settings` 或 `/state` 返回；配置文件写入时权限设为仅当前用户可读写。
-
-接口文档：[DeepSeek](https://api-docs.deepseek.com/zh-cn/) · [GLM Coding Plan](https://docs.bigmodel.cn/cn/coding-plan/overview)。模型与套餐规则可能变化，以官方为准。
-
-## 数据保存与恢复
-
-- `recordings/lecture-<会话>-part001.wav`：录音分段。关闭保存后重新打开会创建新分段，不覆盖先前录音。
-- `recordings/transcript-<会话>.md`：开启保存时更新转写稿。
-- `sessions/<会话>.json`：学习记录快照，包括原文、概念、疑问和追问。新内容和复习操作自动写入，与录音开关独立。
-- `notes/notes-<会话>.md`：结束课堂生成的笔记；结束后继续追问会更新。
-
-结束时先保存原文和疑问，再调用云端总结。总结失败仍保留课堂记录，并可在待复习页重试。旧版笔记与录音继续保留在原目录，不自动改写。
-
-## 安装与运行
-
-复用原 `.venv` 和 `models/`，本次无新增运行依赖。桌面应用启动壳直接读取项目代码，更新源码后下次启动生效，无需重新授予麦克风权限。
-
-```bash
+```sh
 cd ~/ZCodeProject/lecture-companion
-source .venv/bin/activate
-python companion.py --gui
+python3 scripts/dev.py status        # 代码、worktree、任务状态
+python3 scripts/dev.py check         # Python + JS + demo 后端验证
+python3 scripts/dev.py native-check  # Swift / WebKit 桥接集成
+python3 scripts/dev.py build         # 编译预览版，不覆盖已安装 App
 ```
 
-保留命令行文件模式：
+构建产物：`native/.build/课堂伴侣 Native Preview.app`。
+默认启动是真实模式；测试启动请明确使用 `LC_MODE=demo`。不要在测试中使用真实课堂数据。
+真实录音、ASR、云端调用需要单独验收，不能由 demo 通过推断。
 
-```bash
-python companion.py --source file --file fixtures/sample.wav --no-llm
+## 项目导航
+
+| 位置 | 用途 | 默认负责人 |
+|---|---|---|
+| `native/Sources/LectureCompanionNative/` | 原生窗口、生命周期、后端客户端、WebKit 通信 | native |
+| `static/reading/` | 原生应用内的双栏阅读、编辑和音频回放视图 | reading |
+| `native_backend.py`、`companion.py` 等根目录 Python 模块 | 本地 API、ASR、课堂状态与持久化 | backend |
+| `tests/`、`native/Tests/` | 自动验证 | 修改者 + reviewer |
+| `scripts/` | 构建、检查、worktree 命令 | integration |
+| `docs/` | 接口、设计决策、历史交付记录 | 契约双方 |
+| `docs/tasks.json` | 当前任务状态；主目录协调者单写 | integration |
+| `static/index.html`、`static/app.*` | 旧版网页入口，保留兼容 | legacy |
+
+模型、录音、笔记、会话、缓存和构建产物留在原位置，但被 Git 忽略。
+`config.json` 含本机配置与可能的密钥，绝不能提交。`config.example.json` 是无凭据空配置，用于 demo 起步。
+VS Code 兼容编辑器会隐藏缓存并从搜索中排除运行数据；ZCode 的文件树是否采用该设置取决于客户端支持。
+
+## 多 agent 协作
+
+先读 [AGENTS.md](AGENTS.md) 和 [开发流程](docs/DEVELOPMENT.md)。
+在统一任务 ID 下，通过 `agent_mail` 交接；每个 agent 使用自己的分支与 worktree。
+
+```sh
+python3 scripts/dev.py worktree LC-002 backend
+python3 scripts/dev.py worktree LC-003 reading
 ```
 
-已有输入设备、采样率回落、识别断句与模型参数配置保持兼容。旧模型的部分热词可能无法编码，会被识别引擎跳过；不要把词典命中率当作真实课堂语音识别准确率。
+新目录位于相邻的 `lecture-companion-worktrees/`。
+只共享用于执行的 Python 环境；不复制密钥、课堂数据或模型。
+消息服务不会自动唤醒空闲 agent；当前阶段由协调者安排接续和验收。
 
-## 验证
+## 文档入口
 
-```bash
-python -m unittest discover -s tests -v
-node --check static/app.js
-```
+- [原生构建和调试](native/README.md)
+- [本地后端 API](docs/NATIVE_BACKEND_API.md) / [OpenAPI](docs/native-backend.openapi.json)
+- [WebKit 阅读桥接协议](docs/READING_BRIDGE.md)
+- [开发、协作与验收流程](docs/DEVELOPMENT.md)
+- [旧版网页使用说明](docs/LEGACY_WEB.md)
+- [历史功能清单](docs/FEATURE_BACKLOG.md)（现状以代码、验证和 tasks.json 为准）
 
-覆盖分段录音、旧配置迁移、服务商独立密钥、概念去重与定位、标记正在识别的内容、追问持久化、长课总结、结束时等待最后转写、失败保存与重复任务抑制。
-
-界面验收用独立本机服务与模拟回复完成；GLM、DeepSeek 另外使用真实接口发送简短连接测试，不将测试用例写入正式课堂资料。
+2026-10-22 建立首个本地 Git 基线：`baseline/native-preview-2026-10-22`。
+尚未配置远程仓库，Git 保护不等于异机备份。

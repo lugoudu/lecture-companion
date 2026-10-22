@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "project_key": "/Users/wangnan/ZCodeProject/lecture-companion",
+  "state_owner": "integration coordinator on main",
+  "states": [
+    "todo",
+    "in_progress",
+    "blocked",
+    "in_review",
+    "done"
+  ],
+  "tasks": [
+    {
+      "id": "LC-001",
+      "title": "建立源码基线、检查入口和三端协作通信",
+      "status": "blocked",
+      "owner": "Codex integration",
+      "acceptance": [
+        "源码已入 Git，个人数据未入库",
+        "隔离测试与 native 编译通过",
+        "共享 MCP 收发、确认及冲突可验证",
+        "三端配置已备份并接入，区分配置验证与实际会话验证"
+      ],
+      "blocker": "客户端协作写入凭据等待用户明确授权；工程检查与原生构建已通过。"
+    },
+    {
+      "id": "LC-002",
+      "title": "联网生成有出处的完整课堂笔记与纪要",
+      "status": "todo",
+      "owner": null,
+      "depends_on": [
+        "LC-001"
+      ],
+      "acceptance": [
+        "完整原文、人工笔记和疑问参与整理",
+        "长课分章处理且结果可溯源",
+        "失败可恢复且不损坏课堂材料",
+        "联网与有效模型配置要求明确"
+      ]
+    },
+    {
+      "id": "LC-003",
+      "title": "固化阅读页 WebKit 空态布局回归验证",
+      "status": "todo",
+      "owner": null,
+      "depends_on": [
+        "LC-001"
+      ],
+      "acceptance": [
+        "首次打开和切换课堂后左右提示均对齐",
+        "简洁空态不恢复装饰字",
+        "保留不同窗口宽度的实际布局证据"
+      ]
+    }
+  ]
+}

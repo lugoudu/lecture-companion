@@ -1,0 +1,20 @@
+{
+  "files.exclude": {
+    "**/__pycache__": true,
+    "**/.DS_Store": true,
+    ".venv": true,
+    ".backups": true,
+    "native/.build": true,
+    "native/.swiftpm": true,
+    "*.app": true
+  },
+  "search.exclude": {
+    "models": true,
+    "recordings": true,
+    "sessions": true,
+    "notes": true,
+    "logs": true,
+    "validation": true,
+    "config.json": true
+  }
+}

@@ -26,3 +26,7 @@ native/.swiftpm/
 validation/
 .worktrees/
 .coordination/
+
+.worktree.json
+# Local screenshots retained outside source history
+design/
