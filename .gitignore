@@ -1,0 +1,28 @@
+# Local configuration and credentials
+config.json
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+# Runtime data and local models
+recordings/
+sessions/
+notes/
+logs/
+models/
+fixtures/*.wav
+.session_meta.json
+# Environments, caches and builds
+.venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+.backups/
+*.bak*
+native/.build/
+native/.swiftpm/
+*.app/
+validation/
+.worktrees/
+.coordination/

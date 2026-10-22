@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light"><meta name="theme-color" content="#ffffff">
+<link rel="icon" href="/favicon.png"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<title>课堂伴侣 · 高级机器学习</title><link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/theme-glass.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/">课堂伴侣<span>LECTURE COMPANION</span></a>
+  <nav aria-label="学习导航"><button class="nav active" data-tab="learn">听课</button><button class="nav" data-tab="review">待复习 <span id="reviewCount">0</span></button></nav>
+  <div class="header-actions"><button id="historyBtn" class="quiet">历史课堂</button><button id="settingsBtn" class="quiet">设置</button></div>
+</header>
+<main>
+  <div class="course-heading"><div><p class="eyebrow" id="courseDate">我的课堂</p><h1>高级机器学习</h1></div><div class="record-state"><span id="statusDot" class="dot"></span><span id="recordStatus">连接中</span><span id="elapsed">00:00</span><span class="meter" aria-label="麦克风电平"><i id="meterFill"></i></span></div></div>
+  <div id="notice" class="notice" role="status" hidden></div>
+  <div id="archiveNotice" class="notice" hidden>正在查看历史课堂 · 只读 <button id="backLive" class="text-btn">返回当前课堂</button></div>
+  <div class="toolbar"><div class="toolbar-left"><button id="startBtn" class="primary" hidden>▶ 开始上课</button><button id="markBtn" class="primary" hidden>＋ 这里没懂</button><button id="pauseBtn">暂停录音</button><button id="finishBtn" class="quiet">结束课堂</button></div><div class="toolbar-right"><span id="aiStatus" class="muted">AI 助教未开启</span><a id="exportBtn" class="button quiet" href="/notes.md">导出笔记 ↗</a></div></div>
+  <div class="mobile-switch" aria-label="课堂视图"><button class="active" data-view="concepts">理解辅助</button><button data-view="transcript">课堂转写</button></div>
+  <div id="learnView" class="workspace">
+    <section class="concept-panel" aria-labelledby="conceptHeading">
+      <div class="section-head"><h2 id="conceptHeading">跟上这一刻</h2><span id="conceptCount" class="muted">概念提示</span></div>
+      <div id="conceptEmpty" class="empty"><span class="empty-mark">知</span><h3>先听讲，遇到难点再展开</h3><p>老师讲到新概念时，解释会出现在这里。<br>没跟上的地方，随手点一下「这里没懂」。</p></div>
+      <div id="cards"></div>
+      <p class="section-foot">解释用于辅助理解；疑似误听的术语，请结合原文核对。</p>
+    </section>
+    <section class="transcript-panel" aria-labelledby="transcriptHeading">
+      <div class="section-head"><h2 id="transcriptHeading">课堂转写</h2><button id="followBtn" class="text-btn">跟随最新 ✓</button></div>
+      <div id="lines" tabindex="0" aria-label="课堂逐字稿"><div id="transcriptEmpty" class="empty small"><p>等待课堂声音…</p><p class="muted">录音开始后，讲解会逐段出现在这里。</p></div></div>
+      <div id="partial" class="partial"></div>
+    </section>
+  </div>
+  <section id="reviewView" hidden>
+    <div class="section-head"><div><h2>把没懂的地方，慢慢弄懂</h2><p class="muted">从课堂标记出发，追问、回看，再确认掌握。</p></div><span id="reviewProgress" class="muted"></span></div>
+    <div id="reviews"></div>
+    <div class="summary-block"><div class="section-head"><h2>本讲回顾</h2><button id="summaryBtn" hidden>重新生成总结</button></div><div id="summary" class="prose muted">结束课堂后，开启的 AI 助教会整理本讲主线和你的疑问。</div></div>
+  </section>
+  <footer><span id="saveState">课堂记录随时保存</span><span>理解，从一个问题开始。</span></footer>
+</main>
+<div id="toast" class="toast" role="status" hidden></div>
+<dialog id="settingsDialog" aria-labelledby="settingsTitle">
+  <form id="settingsForm"><div class="dialog-head"><h2 id="settingsTitle">课堂设置</h2><button type="button" class="close" data-close="settingsDialog" aria-label="关闭设置">×</button></div>
+    <p class="muted">选择助教，按自己的节奏学习。</p>
+    <label class="switch-row"><span>自动解释课堂难点</span><input id="aiEnabled" type="checkbox"></label>
+    <label>AI 服务商<select id="provider"><option value="glm">GLM</option><option value="deepseek">DeepSeek</option></select></label>
+    <div id="glmPresets" class="presets"><button type="button" id="codingPreset" class="text-btn">使用 GLM 套餐地址</button><button type="button" id="standardPreset" class="text-btn">使用按量地址</button></div>
+    <label>接口地址<input id="baseUrl" type="url" required autocomplete="off"></label>
+    <label>模型名称<input id="model" required autocomplete="off" list="modelOptions"><datalist id="modelOptions"></datalist></label>
+    <label>API Key<input id="apiKey" type="password" autocomplete="new-password" placeholder="填写密钥"></label>
+    <p class="hint" id="keyHint">密钥只保存在这台电脑的配置中，不会显示在课堂页面。</p>
+    <p class="hint">转写在本机完成；AI 解释与追问会使用所选云端服务。GLM 套餐是否适用，以服务端返回结果为准。</p>
+    <div class="preferences"><label>正文字号<select id="fontSize"><option value="1">标准</option><option value="1.15">较大</option><option value="1.3">大</option></select></label><label class="switch-row"><span>保存录音与转写稿</span><input id="saveMedia" type="checkbox"></label></div>
+    <p id="settingsStatus" class="form-status" role="status"></p><div class="dialog-actions"><button id="testBtn" type="button">测试连接</button><button id="saveSettings" type="submit" class="primary">保存设置</button></div>
+  </form>
+</dialog>
+<dialog id="tutorDialog" class="tutor-dialog" aria-labelledby="tutorTitle">
+  <div class="dialog-head"><div><p class="eyebrow">围绕课堂，继续问</p><h2 id="tutorTitle">这里还没懂</h2></div><button class="close" data-close="tutorDialog" aria-label="关闭追问">×</button></div>
+  <div class="tutor-layout"><aside><p class="eyebrow">课堂原句 <button id="sourceBtn" class="text-btn"></button></p><p id="tutorContext"></p><p id="tutorExplanation" class="muted"></p></aside><div class="tutor-main"><div id="messages" class="messages" aria-live="polite"></div><div id="quickQuestions" class="quick-questions"><button data-question="请用更简单的话解释这段内容。">更简单一点</button><button data-question="请用一个具体例子帮助我理解。">举个例子</button><button data-question="请解释相关公式及每个符号的含义，再分步说明。">解释公式</button><button data-question="它和前面讲的概念有什么关系？">联系前文</button></div><form id="askForm"><label class="sr-only" for="question">继续提问</label><textarea id="question" rows="2" maxlength="2000" placeholder="哪里卡住了？用自己的话问…"></textarea><div class="ask-actions"><span id="askStatus" class="muted" role="status"></span><button id="askBtn" class="primary" type="submit">发送问题 ↑</button></div></form></div></div>
+</dialog>
+<dialog id="historyDialog" aria-labelledby="historyTitle"><div class="dialog-head"><h2 id="historyTitle">历史课堂</h2><button class="close" data-close="historyDialog" aria-label="关闭历史课堂">×</button></div><p class="muted">这里保留升级后课堂的疑问、解释和复习进度。</p><div id="historyList"></div></dialog>
+<dialog id="finishDialog" aria-labelledby="finishTitle"><div class="dialog-head"><h2 id="finishTitle">结束这节课？</h2><button class="close" data-close="finishDialog" aria-label="取消结束课堂">×</button></div><p>停止录音并保存课堂记录。你仍可留在这里追问和复习；再次打开应用可开始新课堂。</p><div class="dialog-actions"><button data-close="finishDialog">继续听课</button><button id="confirmFinish" class="primary">结束并整理</button></div></dialog>
+<script src="/app.js"></script>
+</body></html>

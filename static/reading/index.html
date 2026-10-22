@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>课堂伴侣 · 阅读</title>
+<link rel="stylesheet" href="reading.css">
+</head>
+<body data-theme="light">
+
+<div class="layout">
+
+  <!-- 转写列 -->
+  <section class="pane pane-transcript" aria-labelledby="transcriptTitle">
+    <header class="pane-head">
+      <h1 id="transcriptTitle">课堂转写</h1>
+      <button class="link" id="followBtn" type="button">跟随最新 ✓</button>
+    </header>
+    <div class="pane-body" id="lines" tabindex="0">
+      <div class="empty" id="linesEmpty">
+        <p class="empty-title">等待课堂声音</p>
+        <p class="empty-hint">点工具栏「开始」，讲解会逐段出现在这里</p>
+      </div>
+    </div>
+    <div class="playback-bar">
+      <span class="meta" id="audioLabel"></span>
+      <select id="recordingPicker" aria-label="选择完整录音" hidden></select>
+      <audio id="audioPlayer" controls preload="metadata" hidden></audio>
+    </div>
+    <div class="partial" id="partial" aria-live="polite"></div>
+  </section>
+
+  <!-- 概念列 -->
+  <section class="pane pane-concepts" aria-labelledby="conceptsTitle">
+    <header class="pane-head">
+      <h1 id="conceptsTitle">跟上这一刻</h1>
+      <span class="meta" id="conceptCount">概念提示</span>
+    </header>
+    <div class="pane-body" id="cards">
+      <div class="empty" id="cardsEmpty">
+        <p class="empty-title">等待知识点</p>
+        <p class="empty-hint">讲到新概念时，解释会自动出现在这里</p>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="bridge.js"></script>
+</body>
+</html>

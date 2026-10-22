@@ -1,0 +1,521 @@
+三阶段训练
+three-stage
+三阶段
+GLM
+general language model
+GLM-130B
+glm 130b
+ChatGLM
+GLM-4.5
+glm 4.5
+glm4.5
+AgentBench
+智谱
+zhipu
+zhipu ai
+智谱ai
+z.ai
+第三代人工智能
+第三代
+AGI
+通用人工智能
+过拟合
+overfitting
+overfit
+欠拟合
+underfitting
+泛化
+generalization
+梯度下降
+gradient descent
+反向传播
+backpropagation
+bp
+损失函数
+loss function
+交叉熵
+cross entropy
+softmax
+自监督学习
+self-supervised
+self-supervised learning
+词向量
+embedding
+word embedding
+embeddings
+嵌入
+词嵌入
+分词
+tokenization
+tokenizer
+token
+tokens
+词元
+BPE
+byte pair encoding
+SentencePiece
+unigram
+词表
+vocabulary
+vocab
+word2vec
+CBOW
+continuous bag-of-words
+跳字模型
+skip-gram
+skipgram
+层次softmax
+hierarchical softmax
+负采样
+negative sampling
+循环神经网络
+rnn
+recurrent neural network
+LSTM
+长短期记忆网络
+GRU
+Seq2Seq
+sequence to sequence
+编码器-解码器
+Bahdanau注意力
+bahdanau attention
+additive attention
+加性注意力
+ConvS2S
+缩放点积注意力
+scaled dot-product
+dot-product attention
+qkv
+q k v
+query key value
+除以根号d
+root d
+scale dot
+多头注意力
+multi-head attention
+multihead
+自注意力
+self attention
+self-attention
+因果掩码
+causal mask
+掩码
+mask
+masked attention
+位置编码
+positional encoding
+位置嵌入
+层归一化
+layer normalization
+layernorm
+ln
+残差连接
+residual connection
+resnet
+残差
+FFN
+前馈网络
+feed-forward
+position-wise ffn
+编码器与解码器
+encoder decoder
+encoder
+decoder
+交叉注意力
+cross attention
+GPT
+chatgpt
+generative pre-trained transformer
+BERT
+掩码语言模型
+mlm
+masked language model
+XLNet
+排列语言模型
+permutation
+T5
+span corruption
+text-to-text
+自回归空白填充
+autoregressive blank filling
+blank infilling
+空白填充
+2D位置编码
+2d positional encoding
+2d position
+GLM三类目标
+token-level objective
+sentence-level objective
+document-level objective
+MoE
+mixture of experts
+混合专家
+负载均衡损失
+auxiliary loss
+辅助损失
+load balance
+Switch Transformer
+DeepSeek MoE
+共享专家
+shared expert
+FlashAttention
+flash attention
+flashattention-2
+在线softmax
+online softmax
+SRAM与HBM
+sram
+hbm
+io aware
+io-aware
+稀疏注意力
+sparse attention
+s2-attention
+spargeattention
+张量并行
+tensor parallel
+tp
+tensor parallelism
+流水线并行
+pipeline parallel
+pp
+pipeline parallelism
+气泡
+ZeRO
+zero-1
+zero-2
+zero-3
+zero optimizer
+zero redundancy
+3D并行
+3d parallel
+3d parallelism
+MFU
+model flops utilization
+flops
+预训练
+pretrain
+pretraining
+预训练模型
+缩放定律
+scaling law
+scaling laws
+chinchilla
+涌现
+emergent abilities
+涌现能力
+emergence
+海市蜃楼之争
+mirage
+损失视角
+loss perspective
+pre-training loss
+loss-perspective
+数据污染
+data contamination
+contamination
+benchmark contamination
+合成数据
+synthetic data
+语料库
+corpus
+common crawl
+情境学习
+in-context learning
+icl
+隐式梯度下降
+implicit gradient descent
+meta-optimizer
+meta-optimizers
+归纳头
+induction heads
+induction head
+示例选择
+example selection
+demonstration
+思维链
+chain of thought
+cot
+自洽性
+self-consistency
+majority vote
+Best-of-N
+bon
+测试时扩展
+test-time scaling
+tts
+inference scaling
+test time scaling
+test times scaling
+推理算力
+RAG
+retrieval augmented generation
+检索增强生成
+监督微调
+sft
+supervised fine-tuning
+指令微调
+instruction tuning
+flan
+RLHF
+reinforcement learning from human feedback
+human feedback
+奖励模型
+reward model
+rm
+Bradley-Terry
+bradley
+bt model
+brett literary
+布拉德利特里
+KL惩罚
+kl penalty
+reference model
+参考模型
+kl divergence
+奖励作弊
+reward hacking
+奖励黑客
+奖励做弊
+DPO
+direct preference optimization
+RLAIF
+ai feedback
+参数高效微调
+peft
+parameter-efficient
+参数高效
+LoRA
+qlora
+Adapter
+adapter tuning
+适配器
+P-tuning
+prefix tuning
+前缀微调
+prompt tuning
+思考预算
+thinking budget
+强化学习
+reinforcement learning
+rl
+MDP
+马尔可夫决策过程
+markov decision
+奖励假设
+reward hypothesis
+策略
+policy
+价值函数
+value function
+state value
+action value
+v function
+贝尔曼方程
+bellman
+bellman equation
+Q-learning
+q learning
+q函数
+策略梯度
+policy gradient
+pg
+reinforce
+PPO
+proximal policy optimization
+clipped
+A3C
+asynchronous advantage actor critic
+actor critic
+优势函数
+advantage
+gae
+generalized advantage
+探索与利用
+exploration
+exploitation
+epsilon greedy
+ε-greedy
+推理模型
+reasoning model
+lrm
+think tag
+思考标签
+RLVR
+verifiable reward
+可验证奖励
+rl with verifiable
+GRPO
+group relative policy optimization
+Dr.GRPO
+dr grpo
+dr. grpo
+过程奖励模型
+prm
+process reward model
+结果奖励
+orm
+outcome reward model
+om
+MCTS
+蒙特卡洛树搜索
+monte carlo tree
+冷启动
+cold start
+能启动
+R1-Zero
+r1 zero
+rl from zero
+aha moment
+顿悟
+规则奖励
+rule-based reward
+格式奖励
+accuracy reward
+format reward
+智能体
+agent
+agents
+ai agent
+智能体公式
+函数调用
+function call
+function calling
+tool call
+fc
+工具学习
+tool learning
+tool use
+tool usage
+行为克隆
+behavior cloning
+bc
+模仿学习
+信用分配
+credit assignment
+AutoGLM
+UI-Tars
+ui tars
+uitrs
+DeepResearch
+deep research
+生成式代理
+generative agents
+generative agent
+ViT
+vision transformer
+patch
+图像块
+patches
+掩码图像建模
+mim
+masked image modeling
+MAE
+masked autoencoder
+BEiT
+CLIP
+siglip
+对比学习
+contrastive learning
+视觉投影层
+projector
+visual projector
+llava
+CogVLM
+视觉专家
+visual expert
+CogAgent
+GLM-4.5V
+glm-4.1v
+glm-4.1v-thinking
+glm-v
+动态分辨率
+dynamic resolution
+navit
+native resolution
+语音token
+speech token
+whisper-vq
+speech tokenizer
+audio token
+流匹配
+flow matching
+留匹配
+刘匹配
+声码器
+vocoder
+vocos
+流式对话
+streaming
+duplex
+全双工
+realvideo
+
+学习率
+learning rate
+learningrate
+学习步长
+步长
+building rate
+学习率预热
+warmup
+warm up
+学习率预热
+余弦衰减
+cosine decay
+cos decay
+cosine annealing
+余弦退火
+WSD 学习率调度
+WSD
+warmup stable decay
+warm up stable decay
+WST
+批量大小
+batch size
+batchsize
+batch
+批大小
+by size
+byte size
+bytesize
+临界批量
+critical batch
+critical batch size
+临界批量
+AdamW
+adamw
+adam w
+item w
+Adam
+adam
+item
+Muon
+muon
+moon
+优化器
+optimizer
+优化器
+混合精度训练
+mixed precision
+混合精度
+BF16
+bf16
+bfloat16
+b f 幺六
+b f 一六
+FP16
+fp16
+f p 幺六
+f p 一六
+FP8
+fp8
+f p 八
+训练稳定性
+training stability
+训练稳定性
+炸网
+mu p
+mup
+maximal update parametrization
+超参数迁移
