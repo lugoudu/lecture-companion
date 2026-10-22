@@ -40,7 +40,7 @@
 - 现有 ZCode `codex` MCP 保留：它用来委派独立 Codex CLI 任务，不指向某个已打开的 Codex 桌面聊天。
 
 所有会话使用同一个 project_key：`/Users/wangnan/ZCodeProject/lecture-companion`。
-注册身份后保留返回的名字和 token；不要在消息或 Git 中公开 token。
+注册身份后保留返回的名字和 token；不要在消息或 Git 中公开 token。首次联系使用 request_contact，由接收方 respond_contact 接受后发送。
 消息正文模板：任务 ID / branch / commit / 变更范围 / 验证命令与结果 / 阻塞 / 接手者下一步。
 每次开工和阶段结束检查收件箱；只有需要确认的消息才请求 ack，避免高频无内容轮询。
 
@@ -66,5 +66,9 @@ Git 基线与服务数据库都在同一台电脑；需要异机备份/远程托
 - JS 桥接、隔离 demo smoke、Swift 原生集成、release 构建：通过。
 - 现有 Swift smoke 中有 evaluateJavaScript 异步替代建议警告，不影响编译。
 - 服务健康、MCP 握手、未认证请求拒绝：通过。
-- 三端配置已添加并备份；写入权限尚待用户授权，三端消息往返暂未通过。
+- 用户已批准三客户端 30 天 writer 凭据；有效至 2026-11-21 17:10:54（北京时间），默认角色仍为 reader。到期须重新签发并更新对应客户端配置。
+- 读取三端实际配置的独立 MCP 协议客户端已完成三向消息发送、收取、确认及文件预约冲突测试；预约已释放。
+- 无认证、错误受众/发行者/签名及过期凭据均被拒绝（401），reader 写入被拒绝（403）。
+- Codex 重启后，本聊天原生 MCP 已通过健康检查、注册 VioletBeaver 和读取收件箱。ZCode/DSH 真实模型会话仍须重新加载 MCP 后验证；协议测试不等同于模型会话联调。
+- 服务有一处本地 Authlib audience 校验兼容补丁，升级前保留并复核；源代码不是未修改的上游版本。未实现空闲 agent 自动唤醒。
 - 未修改阅读页和产品功能；未进行真实麦克风或云端模型调用测试。
