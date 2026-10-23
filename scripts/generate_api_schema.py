@@ -24,7 +24,7 @@ state['properties'].update(in_rms={'type':'number'},in_peak={'type':'number'})
 base={'ok':{'type':'boolean','const':True},'api_version':{'type':'integer','const':1}}
 def response_schema(props,required=()):return obj({**base,**props},['ok','api_version',*required])
 profile=obj({'base_url':S,'model':S,'has_key':B},['base_url','model','has_key'])
-settings=response_schema({'provider':{'enum':['glm','deepseek']},'profiles':obj({'glm':profile,'deepseek':profile},['glm','deepseek']),'llm_enabled':B,'save_media':B,'cloud_disabled':B},['provider','profiles','llm_enabled','save_media','cloud_disabled'])
+settings=response_schema({'provider':{'enum':['glm','deepseek']},'profiles':obj({'glm':profile,'deepseek':profile},['glm','deepseek']),'llm_enabled':B,'save_media':B,'cloud_disabled':B,'report_archive':B},['provider','profiles','llm_enabled','save_media','cloud_disabled','report_archive'])
 schemas={
  'Line':line,'Card':card,'Review':review,'State':state,
  'Health':response_schema({'service':S,'backend_version':S,'session_id':S,'pid':I,'ready':B,'demo':B,'closing':B,'safe_to_exit':B,'shutdown_error':S,'capabilities':array(S)},['service','ready','session_id','closing','safe_to_exit']),
@@ -36,6 +36,9 @@ schemas={
  'Session':obj({'lines':array(ref('Line')),'cards':array(ref('Card')),'reviews':array(ref('Review')),'session_id':S,'session_ts':S,'started_at':S,'status':S,'summary':S,'summary_status':S},['lines','cards','session_id']),
 }
 paths={}
+schemas['Report']=obj({'markdown':S,'status':{'type':'string','enum':['idle','running','done','error']},'generated_at':S,'model':S,'error':S},['markdown','status','generated_at','model','error'])
+schemas['Delta']['properties']['report']=nullable(ref('Report'))
+schemas['Session']['properties']['report']=ref('Report')
 def query(name,schema,required=False):return {'name':name,'in':'query','required':required,'schema':schema}
 def add(path,method,summary,response,body=None,params=(),markdown=False):
     responses={'200':{'description':'Success','content':{'text/markdown' if markdown else 'application/json':{'schema':response}}}}
@@ -65,6 +68,9 @@ add('/api/v1/review','post','Mark a source line, card, or current speech',respon
 add('/api/v1/review/update','post','Update mastery and optionally title',response_schema({}),obj({'id':S,'done':B,'title':S},['id','done']))
 add('/api/v1/ask','post','Ask a source-aware follow-up',ref('Accepted'),obj({'review_id':S,'question':S},['review_id','question']))
 for name in ['finish','shutdown']:add('/api/v1/'+name,'post',name+' lesson; shutdown also exits after persistence',ref('Accepted'),obj({'summarize':{'type':'boolean','default':True}}))
+archive_file={'type':'string','pattern':'^[0-9-]+$','description':'Session filename stem, without .json; omit for the current lesson.'}
+add('/api/v1/report','get','Read current or archived lesson report',response_schema({'report':ref('Report')},['report']),params=[query('file',archive_file)])
+add('/api/v1/report','post','Generate a current or archived full-source lesson report asynchronously',ref('Accepted'),obj({'regenerate':{'type':'boolean','default':False},'file':archive_file}))
 doc={'openapi':'3.1.0','info':{'title':'Lecture Companion Native Backend','version':'1.0.0','description':'Loopback API. Discover actual base_url from stdout ready. See NATIVE_BACKEND_API.md for merge and shutdown semantics.'},'servers':[{'url':'http://127.0.0.1:{port}','variables':{'port':{'default':'8765','description':'Replace with ready.base_url port; do not hardcode this example.'}}}],'paths':paths,'components':{'schemas':schemas}}
 (ROOT/'docs/native-backend.openapi.json').write_text(json.dumps(doc,ensure_ascii=False,indent=2)+'\n')
 print('Generated OpenAPI v1 contract with',len(paths),'paths.')

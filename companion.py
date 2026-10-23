@@ -932,14 +932,73 @@ def update_report(report):
     persist_session(strict=True)
 
 
-def request_report(regenerate=False):
+def request_archive_report(name, regenerate=False):
+    """Generate from an archive without importing it into the live lesson."""
+    if not isinstance(name, str) or not re.fullmatch(r'[0-9-]+', name):
+        raise ValueError('无效的课堂记录。')
+    path = data_root() / 'sessions' / (name + '.json')
+    key = 'report:' + name
+
+    def write_report(report, previous=None):
+        # Share the persistence lock with current-session writers. Re-read at
+        # completion so only report fields change, preserving other saved edits.
+        with PERSIST_LOCK:
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            saved['report'] = report
+            if previous and previous.get('markdown'):
+                saved.setdefault('report_history', []).append(
+                    dict(copy.deepcopy(previous), status='done', error=''))
+            temp = path.with_suffix('.tmp')
+            try:
+                temp.write_text(json.dumps(saved, ensure_ascii=False), encoding='utf-8')
+                temp.replace(path)
+            finally:
+                temp.unlink(missing_ok=True)
+
+    with REPORT_LOCK:
+        # Missing files must fail even when a job for that name is still present.
+        with PERSIST_LOCK:
+            if not path.is_file():
+                raise FileNotFoundError('课堂记录不存在。')
+            snap = json.loads(path.read_text(encoding='utf-8'))
+        with JOBS_LOCK:
+            for jid, job in JOBS.items():
+                if job.get('key') == key and job['status'] == 'running':
+                    return jid
+        old = dict(reporting.empty_report(), **snap.get('report', {}))
+        if old['status'] == 'done' and not regenerate:
+            return start_job('report', lambda: {'report': old}, key=key)
+        if not snap.get('lines'):
+            raise ValueError('本节暂无转写，无法生成课后报告。')
+        llm = copy.deepcopy(LLM_HOLDER['llm'])
+        write_report(dict(old, status='running', error=''))
+
+        def generate():
+            try:
+                if not llm:
+                    raise ValueError('请先在设置中配置 AI 助教，然后重试生成报告。')
+                markdown = reporting.generate(llm, snap, call=llm_post)
+                report = dict(markdown=markdown, status='done',
+                    generated_at=datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                    model=llm.get('model', ''), error='')
+                write_report(report, previous=old)
+                return {'report': report}
+            except Exception as exc:
+                write_report(dict(old, status='error', error=str(exc)[:250]))
+                raise
+        return start_job('report', generate, key=key)
+
+
+def request_report(regenerate=False, file=None):
+    if file is not None:
+        return request_archive_report(file, regenerate)
     # Acceptance is serialized, including the transition to running and job creation.
     with REPORT_LOCK:
         snap = STATE.snapshot()
         old = snap['report']
         with JOBS_LOCK:
             for jid, job in JOBS.items():
-                if job['kind'] == 'report' and job['status'] == 'running':
+                if job.get('key') == 'report' and job['status'] == 'running':
                     return jid
         if old['status'] == 'done' and not regenerate:
             return start_job('report', lambda: {'report': old})
@@ -1000,7 +1059,7 @@ def finish_session(asr_timeout=None, summarize=True):
                 # Wait for it, then snapshot the fully flushed lesson for the final report.
                 while True:
                     with JOBS_LOCK:
-                        pending = any(j['kind'] == 'report' and j['status'] == 'running' for j in JOBS.values())
+                        pending = any(j.get('key') == 'report' and j['status'] == 'running' for j in JOBS.values())
                     if not pending:
                         return request_report(regenerate=True)
                     time.sleep(.05)

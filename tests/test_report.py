@@ -1,4 +1,5 @@
 import json
+import concurrent.futures
 import re
 import threading
 import unittest
@@ -54,6 +55,117 @@ class ReportAPITests(unittest.TestCase):
         self.c.STATE.update(lines=[{'id':1,'t':'00:12','text':'完整课堂末尾','line_revision':0}])
         self.c.llm_post=fake_map
 
+    def archive(self, name='20000101-000000', report=None):
+        folder = self.root / 'sessions'
+        folder.mkdir(exist_ok=True)
+        path = folder / (name + '.json')
+        snap = {'session_id': name, 'lines': [{'id': 1, 't': '00:12', 'text': '历史课堂全文'}],
+                'notes': [{'line_id': 1, 'text': '历史人工笔记'}],
+                'reviews': [{'t': '00:12', 'title': '历史疑问'}],
+                'recordings': [{'file': 'keep.wav'}], 'unknown_metadata': {'preserve': True}}
+        if report is not None:
+            snap['report'] = report
+        path.write_text(json.dumps(snap), encoding='utf-8')
+        return path, snap
+
+    def test_archive_lifecycle_preserves_source_and_live_state(self):
+        path, source = self.archive()
+        live = self.c.STATE.snapshot()
+        entered, gate = threading.Event(), threading.Event()
+        def generate(llm, snap, call):
+            self.assertEqual(snap, source)
+            entered.set()
+            self.assertTrue(gate.wait(3))
+            return '历史报告正文'
+        with patch.object(self.c.reporting, 'generate', side_effect=generate) as model:
+            try:
+                code, accepted = self.request('/api/v1/report', {'file': path.stem})
+                self.assertEqual(code, 200)
+                self.assertTrue(entered.wait(1))
+                running = json.loads(path.read_text())['report']
+                self.assertEqual(running['status'], 'running')
+                self.assertEqual(self.request('/api/v1/report?file=' + path.stem)[1]['report'], running)
+                with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                    duplicates = list(pool.map(lambda _: self.request('/api/v1/report',
+                        {'file': path.stem, 'regenerate': True}), range(6)))
+                self.assertTrue(all(code == 200 and r['job_id'] == accepted['job_id'] for code, r in duplicates))
+            finally:
+                gate.set()
+            done = self.job(accepted['job_id'])
+            self.assertEqual(done['status'], 'done')
+            report = done['result']['report']
+            self.assertEqual(report['markdown'], '历史报告正文')
+            self.assertEqual(report['status'], 'done')
+            self.assertTrue(report['generated_at'])
+            self.assertEqual(report['model'], 'demo')
+            saved = json.loads(path.read_text())
+            self.assertEqual(saved.pop('report'), report)
+            self.assertEqual(saved, source)
+            self.assertEqual(self.request('/api/v1/report?file=' + path.stem)[1]['report'], report)
+            _, cached = self.request('/api/v1/report', {'file': path.stem})
+            self.assertEqual(self.job(cached['job_id'])['result']['report'], report)
+            self.assertEqual(model.call_count, 1)
+        self.assertEqual(self.c.STATE.snapshot(), live)
+        self.assertFalse(path.with_suffix('.tmp').exists())
+
+    def test_archive_failure_retry_history_and_stale_running(self):
+        old = dict(reporting.empty_report(), markdown='旧正文', status='done', model='old', generated_at='yesterday')
+        path, source = self.archive(report=old)
+        with patch.object(self.c.reporting, 'generate', side_effect=RuntimeError('模拟网络失败')):
+            _, accepted = self.request('/api/v1/report', {'file': path.stem, 'regenerate': True})
+            self.assertEqual(self.job(accepted['job_id'])['status'], 'error')
+        failed = json.loads(path.read_text())
+        self.assertEqual(failed['report'], dict(old, status='error', error='模拟网络失败'))
+        self.assertNotIn('report_history', failed)
+        self.c.llm_post = fake_map
+        _, accepted = self.request('/api/v1/report', {'file': path.stem, 'regenerate': True})
+        self.assertEqual(self.job(accepted['job_id'])['status'], 'done')
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved.pop('report_history'), [old])
+        report = saved.pop('report')
+        for text in ('历史课堂全文', '历史人工笔记', '历史疑问'):
+            self.assertIn(text, report['markdown'])
+        source.pop('report')
+        self.assertEqual(saved, source)
+        path, _ = self.archive('20000102-000000', dict(old, status='running'))
+        stale = self.request('/api/v1/report?file=' + path.stem)[1]['report']
+        self.assertEqual(stale['status'], 'error')
+        self.assertEqual(stale['markdown'], old['markdown'])
+
+    def test_archive_and_current_jobs_run_independently(self):
+        self.prepare()
+        paths = [self.archive(name)[0] for name in ('20000101-000000', '20000102-000000')]
+        entered = [threading.Event() for _ in range(3)]
+        gate = threading.Event()
+        jobs = []
+        def generate(llm, snap, call):
+            index = next((i for i, p in enumerate(paths) if p.stem == snap['session_id']), 2)
+            entered[index].set()
+            if not gate.wait(3):
+                raise RuntimeError('parallel generation did not start')
+            return 'report ' + str(index)
+        with patch.object(self.c.reporting, 'generate', side_effect=generate):
+            try:
+                for body in [{'file': p.stem} for p in paths] + [{}]:
+                    code, result = self.request('/api/v1/report', body)
+                    self.assertEqual(code, 200)
+                    jobs.append(result['job_id'])
+                self.assertEqual(len(set(jobs)), 3)
+                self.assertTrue(all(event.wait(1) for event in entered))
+                self.assertEqual(self.request('/api/v1/report', {})[1]['job_id'], jobs[2])
+            finally:
+                gate.set()
+            self.assertTrue(all(self.job(j)['status'] == 'done' for j in jobs))
+
+    def test_archive_file_validation_and_capability(self):
+        self.assertIs(self.request('/api/v1/settings')[1]['report_archive'], True)
+        code, result = self.request('/api/v1/report', {'file': '19990101-000000'})
+        self.assertEqual(code, 404)
+        self.assertEqual(result['error']['code'], 'session_not_found')
+        for name in ('../config', 'abc', '', 123, None, [], '20000101-000000.json'):
+            self.assertEqual(self.request('/api/v1/report', {'file': name})[0], 400)
+        self.assertEqual(self.c.JOBS, {})
+
     def test_report_lifecycle_delta_history_retry_and_validation(self):
         self.prepare()
         self.assertEqual(self.request('/api/v1/report')[1]['report']['status'],'idle')
@@ -70,6 +182,9 @@ class ReportAPITests(unittest.TestCase):
         gate.set();self.assertEqual(self.job(a['job_id'])['status'],'done')
         report=self.request('/api/v1/report')[1]['report']
         self.assertIn('完整课堂末尾',report['markdown'])
+        with patch.object(self.c.reporting, 'generate', side_effect=AssertionError('cached report called model')):
+            _, cached = self.request('/api/v1/report', {})
+            self.assertEqual(self.job(cached['job_id'])['result']['report'], report)
         delta=self.request('/api/v1/state')[1]
         self.assertEqual(delta['report'],report)
         unchanged=self.request('/api/v1/state?session_id=%s&revision=%s'%(delta['session_id'],delta['revision']))[1]

@@ -2178,36 +2178,101 @@
     "/api/v1/report": {
       "get": {
         "summary": "Read current or archived lesson report",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "api_version": {
+                      "type": "integer",
+                      "const": 1
+                    },
+                    "report": {
+                      "$ref": "#/components/schemas/Report"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "api_version",
+                    "report"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Request or service error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Request or service error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Request or service error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request or service error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Request or service error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
         "parameters": [
           {
             "name": "file",
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[0-9-]+$",
+              "description": "Session filename stem, without .json; omit for the current lesson."
             }
           }
-        ],
-        "responses": {
-          "200": {
-            "description": "Report",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "report": {
-                      "$ref": "#/components/schemas/Report"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
+        ]
       },
       "post": {
-        "summary": "Generate a full-source lesson report asynchronously",
+        "summary": "Generate a current or archived full-source lesson report asynchronously",
         "responses": {
           "200": {
             "description": "Success",
@@ -2293,8 +2358,14 @@
                   "regenerate": {
                     "type": "boolean",
                     "default": false
+                  },
+                  "file": {
+                    "type": "string",
+                    "pattern": "^[0-9-]+$",
+                    "description": "Session filename stem, without .json; omit for the current lesson."
                   }
-                }
+                },
+                "required": []
               }
             }
           }
@@ -2686,6 +2757,9 @@
           },
           "cloud_disabled": {
             "type": "boolean"
+          },
+          "report_archive": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -2695,7 +2769,8 @@
           "profiles",
           "llm_enabled",
           "save_media",
-          "cloud_disabled"
+          "cloud_disabled",
+          "report_archive"
         ]
       },
       "Delta": {
@@ -2926,13 +3001,6 @@
       },
       "Report": {
         "type": "object",
-        "required": [
-          "markdown",
-          "status",
-          "generated_at",
-          "model",
-          "error"
-        ],
         "properties": {
           "markdown": {
             "type": "string"
@@ -2955,7 +3023,14 @@
           "error": {
             "type": "string"
           }
-        }
+        },
+        "required": [
+          "markdown",
+          "status",
+          "generated_at",
+          "model",
+          "error"
+        ]
       }
     }
   }

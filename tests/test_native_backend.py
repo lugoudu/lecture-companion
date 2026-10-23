@@ -210,6 +210,7 @@ class NativeBackendTests(unittest.TestCase):
         self.assertEqual(learning.profiles(saved)['deepseek']['api_key'], 'ds-private')
         self.assertEqual(learning.profiles(saved)['glm']['base_url'], 'https://example.test/coding/v4')
         _, public = self.request('/api/v1/settings')
+        self.assertIs(public['report_archive'], True)
         self.assertNotIn('private', json.dumps(public))
 
     def test_no_llm_cannot_be_enabled_through_either_api(self):

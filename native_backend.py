@@ -130,7 +130,7 @@ class BackendRuntime:
         cfg = learning.read_config(self.c.data_root())
         result = learning.public_config(cfg)
         result.update(llm_enabled=self.c.LLM_ON['flag'], save_media=self.c.SAVE['flag'],
-                      cloud_disabled=self.args.no_llm or self.args.demo)
+                      cloud_disabled=self.args.no_llm or self.args.demo, report_archive=True)
         return result
 
     def begin(self):
@@ -251,7 +251,13 @@ class BackendRuntime:
         if path == '/report':
             if self.args.no_llm:
                 raise APIError('cloud_disabled', '后端以 --no-llm 启动，不能生成报告。', 409)
-            return {'ok': True, 'job_id': c.request_report(body.get('regenerate', False))}
+            if 'file' in body and not isinstance(body['file'], str):
+                raise ValueError('file 必须是课堂记录名称字符串。')
+            try:
+                job_id = c.request_report(body.get('regenerate', False), file=body.get('file'))
+            except FileNotFoundError:
+                raise APIError('session_not_found', '课堂记录不存在。', 404)
+            return {'ok': True, 'job_id': job_id}
         if path == '/finish':
             with c.BEGIN_LOCK:
                 started = c.SESSION['started']
@@ -374,10 +380,15 @@ def handler_class(runtime):
                 elif path == '/api/v1/session':
                     self.success({'session': c.load_session(query.get('file', [''])[0])})
                 elif path == '/api/v1/report':
-                    snap = c.load_session(query['file'][0]) if query.get('file') else c.STATE.snapshot()
-                    report = snap.get('report', c.reporting.empty_report())
-                    if query.get('file') and report.get('status') == 'running' and query['file'][0] != c.SESSION_TS:
-                        report = dict(report, status='error', error='上次报告生成中断。原有内容已保留。')
+                    with c.REPORT_LOCK:
+                        snap = c.load_session(query['file'][0]) if query.get('file') else c.STATE.snapshot()
+                        report = snap.get('report', c.reporting.empty_report())
+                        if query.get('file') and report.get('status') == 'running' and query['file'][0] != c.SESSION_TS:
+                            with c.JOBS_LOCK:
+                                running = any(j.get('key') == 'report:' + query['file'][0]
+                                              and j['status'] == 'running' for j in c.JOBS.values())
+                            if not running:
+                                report = dict(report, status='error', error='上次报告生成中断。原有内容已保留。')
                     self.success({'report': report})
                 elif path == '/api/v1/jobs':
                     job_id = query.get('id', [''])[0]

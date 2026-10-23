@@ -145,11 +145,14 @@ HTML 请使用 `src="bridge.js"`、`href="katex/katex.min.css"` 这样的相对�
 
 ## 课后报告（LC-002）
 
-- `POST /api/v1/report`，JSON `{regenerate: false}`，返回 `{job_id}`，通过 jobs 查询进度。重复点击正在运行的任务复用同一个 job；已完成且 regenerate=false 不重复调用模型。
-- `GET /api/v1/report?file=...` 返回 `{report}`。省略 file 读取当前课堂；历史课堂只读，旧归档没有 report 时返回 idle。
+- `POST /api/v1/report`，JSON `{"regenerate": false, "file": "20261022-120000"}`，返回 `{job_id}`，通过 jobs 查询进度。`file` 可省略，省略时保持当前课堂行为；传入时只使用对应 `sessions/<file>.json` 的完整 lines、notes、reviews 生成。file 必须是匹配 `[0-9-]+` 的文件 stem（不含 .json），类型或格式非法返回 400；文件不存在返回 404、`session_not_found`（课堂记录不存在。）。
+- `GET /api/v1/settings` 的顶层能力字段 `report_archive: true` 表示支持上述历史课堂生成接口，与 llm_enabled、save_media、cloud_disabled 同级；该字段不代表云模型已配置或允许调用。
+- `GET /api/v1/report?file=...` 返回 `{report}`。省略 file 读取当前课堂；旧归档没有 report 时返回 idle。历史任务受理前先将 report.status=running 原子落盘，GET 能读到运行状态。
+- 同一目标（相同 file，或都省略 file）正在运行时复用同一 job_id，包括 regenerate=true；不同目标独立执行，无全局模型任务队列。已完成且 regenerate=false 返回包含已有 report 的完成任务，不重复调用模型。
+- 历史生成仅写回该文件的 report 与成功替换时的 report_history，不改音频、转写、lines 或当前课堂 STATE。受理使用短临界区防止重复启动；JSON 读改写共享进程内持久化锁，临时文件写完后 rename，模型执行期间不持锁。完成时重新读取文件，保留期间落盘的其他字段；不提供多个后端进程同时写同一数据目录的协调。
 - report 包含 markdown、status（idle/running/done/error）、generated_at、model、error。增量 `/state` 的顶层 report 与 cards 一样：null 不变，对象全量替换；变更会推进 revision。
 - `/finish` 在转写收尾与原文保存之后自动发起报告（summarize=false 跳过云生成；需已配置模型）。报告有独立 job，finish 完成不代表报告完成。未配置模型可用手动请求得到明确 error；--no-llm 拒绝报告请求。
 - 全文按 5500 字符分段，最多 3 个并行模型请求，每段包含原始时间戳；个人笔记、疑问也全部分段处理。分段生成结构化知识点，在本地保留全文并合并同名主题；只有概览再做分层概括。模型错误、非法 JSON 或无法定位的时间戳均视为失败，不保存半份报告。
 - 每个新版本成功生成后，旧正文保留在课堂 JSON 的 report_history 中；失败保留原 report.markdown 与元信息，状态改为 error。没有历史版本切换 UI/API；notes.md 导出保持原有含义。
 - 生成针对请求时的课堂快照；生成期间的后续转写/编辑需重新生成。历史课堂的 POST 生成尚不支持，前端不得把当前课堂生成当成历史课堂重建。
-- 90 分钟课在 60 秒完成尚未实测，不作为超时承诺。网络慢时可离开报告页；退出流程等待已受理任务，超时保持后端运行。中断进程留下的历史 running 状态读取时显示 error。
+- 90 分钟课在 60 秒完成尚未实测，不作为超时承诺。网络慢时可离开报告页；退出流程等待已受理任务，超时保持后端运行。历史 running 状态只有在没有对应运行任务时，读取才显示中断 error；重试可重新生成。

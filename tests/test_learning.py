@@ -34,6 +34,17 @@ class LearningTests(unittest.TestCase):
         self.m.GLOSSARY = json.loads((ROOT/'glossary.json').read_text())['concepts']
         self.m.STATE.update(started_at='2026-10-20 11:00:00')
     def tearDown(self):
+        # finish_session can enqueue a report finalizer after saving notes.
+        # Drain its child jobs before removing their isolated data directory.
+        deadline = time.monotonic() + 4
+        while True:
+            with self.m.JOBS_LOCK:
+                running = any(job['status'] == 'running' for job in self.m.JOBS.values())
+            if not running:
+                break
+            if time.monotonic() >= deadline:
+                self.fail('background jobs did not finish before cleanup')
+            time.sleep(.01)
         self.tmp.cleanup()
     def test_audio_toggle_does_not_destroy_previous_segment(self):
         r = self.m.WavRecorder()
