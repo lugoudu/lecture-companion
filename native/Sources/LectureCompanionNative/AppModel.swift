@@ -76,12 +76,41 @@ final class AppModel {
     private(set) var loadingArchive = false
     private var archiveCache: [String: SessionDetail] = [:]
     var tutorTarget: ReviewItem?
-    private(set) var report: ReportPayload?
+    /// 报告当前状态；探针与视图均直接读写，写入方负责先对齐 reportTarget。
+    var report: ReportPayload?
     private(set) var generatingReport = false
     private var reportToken = 0
     /// 后端支持给历史课堂生成报告
     private(set) var reportArchiveSupported = false
-    private var inFlightReportFile: String?
+
+    /// 报告页当前服务的目标：当前课堂或某个历史课堂文件。
+    /// 加载、生成、增量写入都以它为准，避免把历史报告发到当前课堂（或反之）。
+    enum ReportTarget: Equatable {
+        case live
+        case archive(String)
+
+        var file: String? {
+            if case .archive(let name) = self { return name }
+            return nil
+        }
+
+        var isArchive: Bool {
+            if case .archive = self { return true }
+            return false
+        }
+    }
+
+    private(set) var reportTarget: ReportTarget = .live
+    /// 每次加载/生成递增；回调只允许持有最新序号的一方写入，杜绝 A→B→A 串写。
+    private var reportRequestSeq = 0
+
+    /// 当前目标是否具备生成能力（当前课堂总是可以）。
+    var canGenerateCurrentReport: Bool {
+        switch reportTarget {
+        case .live: true
+        case .archive: reportArchiveSupported
+        }
+    }
     var fontScale: Double = 1
     var followToken = 0
     var scrollTarget: Int?
@@ -303,7 +332,8 @@ final class AppModel {
         lines.sort { $0.id < $1.id }
         if let cards = delta.cards { self.cards = cards }
         if let reviews = delta.reviews { self.reviews = reviews }
-        if !isArchive, let report = delta.report { self.report = report }
+        // 报告页若在展示历史课堂，当前课堂的增量不得覆盖它。
+        if !isArchive, reportTarget == .live, let report = delta.report { self.report = report }
         nextLine = delta.nextLine
         revision = delta.revision
         state = delta.state
@@ -320,6 +350,7 @@ final class AppModel {
         }
         backend = nil; client = nil; baseURL = nil
         archive = nil; archiveFile = nil; tutorTarget = nil
+        report = nil; reportTarget = .live; reportRequestSeq += 1
         scrollTarget = nil
         safeToExit = false
         phase = .idle
@@ -475,6 +506,7 @@ final class AppModel {
         archive = nil
         archiveFile = nil
         section = .live
+        report = nil; reportTarget = .live; reportRequestSeq += 1
         scrollTarget = nil
 
         // Graceful shutdown drains accepted report jobs before the next lesson.
@@ -618,85 +650,100 @@ final class AppModel {
         return URL(string: baseURL.absoluteString + "/reading/report.html")
     }
 
-    /// 要推给网页的报告状态。生成中优先显示 running。
+    /// 要推给网页的报告状态；生成中优先显示 running。
+    /// archived/canGenerate/token 是给网页的客户端字段：能力判断、按钮显隐与强制重推都依赖它们。
     var reportForWeb: ReportPayload? {
-        if generatingReport && !isArchive {
-            var p = report ?? ReportPayload()
-            p.status = "running"
-            return p
-        }
-        return report
+        var p = report ?? ReportPayload()
+        p.archived = reportTarget.isArchive
+        p.canGenerate = canGenerateCurrentReport
+        if generatingReport { p.status = "running" }
+        p.token = reportToken
+        return p
+    }
+
+    /// 报告目标跟随导航上下文：正在看历史课堂就报告那节课，否则报告当前课堂。
+    private func reportTargetForNav() -> ReportTarget {
+        if let file = archiveFile { return .archive(file) }
+        return .live
     }
 
     /// 直接查看某节历史课堂的报告（不加载整节课正文）。
     func viewArchivedReport(file: String) {
         archiveFile = file
+        reportTarget = .archive(file)
         section = .report
-        loadReport(file: file)
+        loadReport()
     }
 
     /// 从听课/历史页跳到课后报告。
     func openReport() {
         section = .report
-        loadReport(file: archiveFile)
+        loadReport()
     }
 
-    func loadReport(file: String? = nil) {
-        if inFlightReportFile == file { return }
-        inFlightReportFile = file
-        print("[report] load start file=\(file ?? "-") client=\(client != nil)")
-        guard let client else { return }
-        let expectedSession = sessionID
+    func loadReport() {
+        let target = reportTargetForNav()
+        reportTarget = target
+        reportRequestSeq += 1
+        // 清空即状态变化：token 递增保证桥接层把重置推给网页，不留 running 残影。
+        reportToken += 1
         report = nil
+        guard let client else {
+            // 没有后端也要清掉陈旧状态，避免角标与白屏残留旧报告。
+            return
+        }
+        let seq = reportRequestSeq
+        print("[report] load start target=\(target) seq=\(seq)")
         Task { @MainActor in
-            defer { inFlightReportFile = nil }
             do {
-                print("[report] fetching \(file ?? "-")")
-                let loaded = try await client.report(file: file)
-                print("[report] fetched chars=\(loaded?.markdown.count ?? 0)")
-                guard archiveFile == file else { return }
-                if !expectedSession.isEmpty, sessionID != expectedSession { return }
+                let loaded = try await client.report(file: target.file)
+                guard seq == reportRequestSeq, reportTarget == target else { return }
                 reportToken += 1
                 report = loaded
-                print("[report] loaded status=\(loaded?.status ?? "nil") chars=\(loaded?.markdown.count ?? 0)")
+                print("[report] loaded target=\(target) status=\(loaded?.status ?? "nil") chars=\(loaded?.markdown.count ?? 0)")
             } catch {
-                print("[report] load failed: \(error.localizedDescription)")
-                guard archiveFile == file else { return }
-                // 兼容不支持报告接口的旧后端
+                guard seq == reportRequestSeq, reportTarget == target else { return }
                 let text = error.localizedDescription
-                report = text.contains("404")
-                    ? ReportPayload(status: "idle")
-                    : ReportPayload(status: "error", error: text)
+                // 旧后端没有 /report 接口时对当前课堂返回 404：显示未生成即可；
+                // 历史目标 404 是课堂记录不存在，必须如实报错，不能降级成 idle。
+                if text.contains("404"), case .live = target {
+                    report = ReportPayload(status: "idle")
+                } else if text.contains("404") {
+                    report = ReportPayload(status: "error", error: "课堂记录不存在。")
+                } else {
+                    report = ReportPayload(status: "error", error: text)
+                }
+                print("[report] load failed target=\(target): \(text)")
             }
         }
     }
 
     func generateReport() {
         guard let client, !generatingReport else { return }
-        let targetFile = isArchive ? archiveFile : nil
-        if isArchive && !reportArchiveSupported {
+        let target = reportTargetForNav()
+        guard target.isArchive ? reportArchiveSupported : true else {
             lastError = "当前后端不支持为历史课堂生成报告，请先更新后端。"
-            reportToken += 1
             return
         }
-        let expectedSession = sessionID
+        reportTarget = target
+        reportRequestSeq += 1
+        let seq = reportRequestSeq
         generatingReport = true
         Task { @MainActor in
             defer { generatingReport = false }
             do {
-                let job = try await client.generateReport(file: targetFile)
+                let job = try await client.generateReport(file: target.file)
                 _ = try await Self.awaitJob(job.jobId, client: client)
-                let loaded = try await client.report(file: targetFile)
-                guard !isArchive || archiveFile == targetFile else { return }
-                guard isArchive || sessionID == expectedSession else { return }
+                let loaded = try await client.report(file: target.file)
+                guard seq == reportRequestSeq, reportTarget == target else { return }
                 reportToken += 1
                 report = loaded
             } catch {
-                guard !isArchive || archiveFile == targetFile else { return }
-                guard isArchive || sessionID == expectedSession else { return }
+                guard seq == reportRequestSeq, reportTarget == target else { return }
                 var failed = report ?? ReportPayload()
                 failed.status = "error"
                 failed.error = error.localizedDescription
+                reportToken += 1
                 report = failed
             }
         }

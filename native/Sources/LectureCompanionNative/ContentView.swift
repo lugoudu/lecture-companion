@@ -38,14 +38,14 @@ struct ContentView: View {
             }
         }
         .task {
-            if model.section == .report { model.loadReport(file: model.archiveFile) }
+            if model.section == .report { model.loadReport() }
         }
-        .onChange(of: model.archiveFile) { _, file in
-            if model.section == .report { model.loadReport(file: file) }
+        .onChange(of: model.archiveFile) { _, _ in
+            if model.section == .report { model.loadReport() }
         }
         .onChange(of: model.section) { _, section in
             if section == .history { model.loadSessions() }
-            if section == .report { model.loadReport(file: model.archiveFile) }
+            if section == .report { model.loadReport() }
         }
     }
 
@@ -127,7 +127,10 @@ struct ContentView: View {
 
     /// 阅读区常驻在视图树里（仅隐藏），避免每次切页销毁重建 WKWebView——
     /// 那正是点历史条目时"卡一下"的原因：重新拉起 WebKit 进程并重新加载页面。
-    private var showsReading: Bool { model.section == .live || model.isArchive }
+    /// 报告页显示时阅读区同样只隐藏，保住常驻实例。
+    private var showsReading: Bool {
+        (model.section == .live || model.isArchive) && model.section != .report
+    }
 
     @ViewBuilder
     private var detail: some View {
@@ -135,6 +138,11 @@ struct ContentView: View {
             readingPane
                 .opacity(showsReading ? 1 : 0)
                 .allowsHitTesting(showsReading)
+
+            // 报告页盖在阅读区之上；此前它从未挂载，报告分区因此整片空白。
+            if model.section == .report {
+                reportPane
+            }
 
             if model.section == .review {
                 ReviewView(model: model)
@@ -282,7 +290,7 @@ struct ContentView: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button("重新生成", systemImage: "arrow.triangle.2.circlepath") { model.generateReport() }
                     .buttonStyle(.glass)
-                    .disabled(model.generatingReport || model.isArchive)
+                    .disabled(model.generatingReport || !model.canGenerateCurrentReport)
                 Button("导出", systemImage: "square.and.arrow.down") { model.exportReport() }
                     .buttonStyle(.glass)
                     .disabled((model.report?.markdown.isEmpty ?? true))

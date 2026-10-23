@@ -114,8 +114,10 @@
 
       flushList();
       var para = [];
+      // 表格块已在上面整块消费；走到这里的 | 行是孤立文本，按段落收掉，
+      // 否则外层 i 永不前进（曾有孤立管道行导致渲染死循环白屏）。
       while (i < lines.length && !/^\s*$/.test(lines[i]) && !/^(#{1,3})\s/.test(lines[i]) &&
-             !/^\s*([-*]|\d+\.)\s+/.test(lines[i]) && !/^>/.test(lines[i]) && !/^\s*\|/.test(lines[i])) {
+             !/^\s*([-*]|\d+\.)\s+/.test(lines[i]) && !/^>/.test(lines[i])) {
         para.push(lines[i]); i++;
       }
       out.push('<p>' + inline(para.join(' ')) + '</p>');
@@ -153,6 +155,9 @@
     if (status === 'running') { show('running'); return; }
     if (status === 'error') {
       el.errorText.textContent = report.error || '未知错误';
+      // 重试按钮与生成按钮同一能力判断，避免 error 态沿用上一目标的权限。
+      var retryCanGen = !report.archived || !!report.canGenerate;
+      document.getElementById('retryBtn').hidden = !retryCanGen;
       show('error');
       return;
     }

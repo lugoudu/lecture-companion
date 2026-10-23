@@ -13,8 +13,48 @@ struct IntegrationProbe {
     @MainActor static func main() async throws {
         _ = NSApplication.shared
         IntegrationProbe().testSameLineRevision()
+        IntegrationProbe().testReportTargetIsolation()
         try await IntegrationProbe().testDemoSessionIsolationSettingsAndSafeRestart()
         print("PASS: native settings, card ask, archive isolation, graceful restart")
+    }
+
+    /// LC-004：报告目标隔离——加载、增量、导航都不得把当前课堂与历史课堂的报告串在一起。
+    @MainActor
+    func testReportTargetIsolation() {
+        let model = AppModel()
+        require(model.reportTarget == .live, "默认报告目标是当前课堂")
+
+        // 当前课堂增量写入 live 报告
+        model.apply(StateDelta(sessionId: "s1", reset: false, state: BackendState(),
+            lines: [], nextLine: 0, hasMore: false, revision: 1,
+            report: ReportPayload(markdown: "当前课堂报告", status: "done")))
+        require(model.report?.markdown == "当前课堂报告")
+
+        // 历史快捷入口：目标切换且清空旧状态
+        model.viewArchivedReport(file: "20261021-193609-987133")
+        require(model.reportTarget == .archive("20261021-193609-987133"))
+        require(model.report == nil, "进入历史目标必须清空当前课堂报告")
+
+        // live 增量不得覆盖历史目标
+        model.apply(StateDelta(sessionId: "s1", reset: false, state: BackendState(),
+            lines: [], nextLine: 0, hasMore: false, revision: 2,
+            report: ReportPayload(markdown: "新的当前课堂报告", status: "done")))
+        require(model.report == nil, "live 增量不得写入历史报告目标")
+
+        // 客户端字段：archived 标记、能力门禁、token 强制重推
+        model.report = ReportPayload(markdown: "历史报告", status: "done")
+        var payload = model.reportForWeb
+        require(payload?.archived == true, "历史目标的 payload 必须带 archived")
+        require(payload?.canGenerate == false, "后端未声明能力时历史目标不可生成")
+        require((payload?.token ?? 0) > 0, "payload 必须携带递增 token")
+        model.backToHistoryList()
+        model.openReport()
+        require(model.reportTarget == .live, "返回列表再进报告页必须回到当前课堂目标")
+        model.report = ReportPayload(markdown: "当前报告", status: "done")
+        payload = model.reportForWeb
+        require(payload?.archived == false && payload?.canGenerate == true,
+                "当前课堂目标可生成且不标 archived")
+        print("PASS: native report target isolation (live/archive/增量/能力字段)")
     }
     @MainActor
     func testSameLineRevision() {
