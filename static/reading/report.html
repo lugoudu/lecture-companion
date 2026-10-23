@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>课后报告</title>
+<link rel="stylesheet" href="report.css">
+</head>
+<body>
+
+<div class="shell">
+  <header class="doc-head" id="docHead" hidden>
+    <p class="kicker" id="docKicker">课后报告</p>
+    <p class="meta" id="docMeta"></p>
+  </header>
+
+  <!-- 未生成 -->
+  <div class="state" id="stateIdle" hidden>
+    <p class="state-title">还没有课后报告</p>
+    <p class="state-body">根据整节课的转写稿整理知识点，生成后可在此阅读。</p>
+    <button class="primary" id="generateBtn" type="button">生成报告</button>
+  </div>
+
+  <!-- 生成中 -->
+  <div class="state" id="stateRunning" hidden>
+    <div class="spinner" aria-hidden="true"></div>
+    <p class="state-title">正在整理这节课</p>
+    <p class="state-body">按知识点分段归纳，长课堂需要一两分钟。</p>
+    <button class="link" id="runningLeave" type="button">可以先去看别的</button>
+  </div>
+
+  <!-- 失败 -->
+  <div class="state" id="stateError" hidden>
+    <p class="state-title">报告没有生成成功</p>
+    <p class="state-body error-text" id="errorText"></p>
+    <button class="primary" id="retryBtn" type="button">重试</button>
+  </div>
+
+  <!-- 正文 -->
+  <article class="doc" id="doc"></article>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="report.js"></script>
+</body>
+</html>

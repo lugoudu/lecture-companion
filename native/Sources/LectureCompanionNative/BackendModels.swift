@@ -165,9 +165,10 @@ struct StateDelta: Decodable, Sendable {
     var revision: Int
     var cards: [ConceptCard]?
     var reviews: [ReviewItem]?
+    var report: ReportPayload?
 
     enum CodingKeys: String, CodingKey {
-        case reset, state, lines, revision, cards, reviews
+        case reset, state, lines, revision, cards, reviews, report
         case updatedLines = "updated_lines"
         case removedLines = "removed_lines"
         case notes

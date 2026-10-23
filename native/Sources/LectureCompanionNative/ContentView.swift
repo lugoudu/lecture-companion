@@ -39,6 +39,7 @@ struct ContentView: View {
         }
         .onChange(of: model.section) { _, section in
             if section == .history { model.loadSessions() }
+            if section == .report { model.loadReport(file: model.archiveFile) }
         }
     }
 
@@ -110,6 +111,7 @@ struct ContentView: View {
     private func badge(for section: AppModel.Section) -> Int {
         switch section {
         case .live: model.state.started ? 1 : 0
+        case .report: (model.report?.markdown.isEmpty == false) ? 1 : 0
         case .review: model.activeReviews.filter { !$0.done }.count
         case .history: model.sessions.count
         }
@@ -133,6 +135,24 @@ struct ContentView: View {
             }
             if model.section == .history && !model.isArchive {
                 HistoryView(model: model)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var reportPane: some View {
+        if let url = model.reportURL {
+            ReportWebView(url: url,
+                          payload: model.reportForWeb,
+                          fontScale: model.fontScale,
+                          onIntent: { name, value in
+                              model.handleReportIntent(name, value)
+                          })
+        } else {
+            ContentUnavailableView {
+                Label("正在连接后端…", systemImage: "bolt.horizontal.circle")
+            } description: {
+                Text(model.phase.label)
             }
         }
     }
@@ -245,6 +265,17 @@ struct ContentView: View {
         }
 
         ToolbarSpacer(.fixed)
+
+        if model.section == .report {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button("重新生成", systemImage: "arrow.triangle.2.circlepath") { model.generateReport() }
+                    .buttonStyle(.glass)
+                    .disabled(model.generatingReport || model.isArchive)
+                Button("导出", systemImage: "square.and.arrow.down") { model.exportReport() }
+                    .buttonStyle(.glass)
+                    .disabled((model.report?.markdown.isEmpty ?? true))
+            }
+        }
 
         ToolbarItem(placement: .primaryAction) {
             Menu {

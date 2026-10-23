@@ -88,6 +88,24 @@ struct BackendClient: Sendable {
     }
 
 
+    // MARK: 课后报告
+
+    func report(file: String? = nil) async throws -> ReportPayload? {
+        var url = baseURL.appending(path: "/api/v1/report")
+        if let file {
+            var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+            comps.queryItems = [URLQueryItem(name: "file", value: file)]
+            url = comps.url!
+        }
+        let response: ReportResponse = try await get(url)
+        return response.report
+    }
+
+    @discardableResult
+    func generateReport(regenerate: Bool = true) async throws -> JobCreated {
+        try await post("/api/v1/report", body: ["regenerate": regenerate])
+    }
+
     // MARK: 设置 / 历史 / 追问
 
     func settings() async throws -> SettingsPayload {

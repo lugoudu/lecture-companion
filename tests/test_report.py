@@ -20,8 +20,8 @@ def fake_map(llm, messages, **kwargs):
 
 class ReportGenerationTests(unittest.TestCase):
     def test_full_long_source_tail_notes_and_doubts_survive(self):
-        snap = {'lines': [{'t': '%02d:00'%i, 'text': '知识点%d'%i+'甲'*700} for i in range(90)],
-                'notes': [{'t': '89:00', 'text': '我的末尾笔记'}],
+        snap = {'lines': [{'id': i+1, 't': '%02d:00'%i, 'text': '知识点%d'%i+'甲'*700} for i in range(90)],
+                'notes': [{'line_id': 90, 'text': '我的末尾笔记'}],
                 'reviews': [{'t': '89:00', 'title': '最后疑问'}]}
         result = reporting.generate({}, snap, fake_map)
         for i in range(90):
@@ -93,12 +93,30 @@ class ReportAPITests(unittest.TestCase):
         _,r=self.request('/api/v1/finish',{})
         self.assertEqual(self.job(r['job_id'])['status'],'done')
         with self.c.JOBS_LOCK:
+            finalizers=[k for k,v in self.c.JOBS.items() if v['kind']=='report-finalize']
+        for jid in finalizers:
+            self.assertEqual(self.job(jid)['status'], 'done')
+        with self.c.JOBS_LOCK:
             jobs=[k for k,v in self.c.JOBS.items() if v['kind']=='report']
         self.assertEqual(len(jobs),1)
         self.assertEqual(self.job(jobs[0])['status'],'done')
         p=self.root/'sessions'/'20000101-000000.json'
         p.write_text(json.dumps({'lines':[], 'session_id':'old'}))
         self.assertEqual(self.request('/api/v1/report?file='+p.stem)[1]['report']['status'],'idle')
+
+    def test_finish_refreshes_an_earlier_report_with_flushed_tail(self):
+        self.prepare();self.c.SESSION['started']=True
+        _,job=self.request('/api/v1/report',{})
+        self.assertEqual(self.job(job['job_id'])['status'],'done')
+        with self.c.STATE.lock:
+            self.c.STATE.d['lines'].append({'id':2,'t':'49:00','text':'最后一分钟新知识','line_revision':0})
+        _,finish=self.request('/api/v1/finish',{})
+        self.assertEqual(self.job(finish['job_id'])['status'],'done')
+        with self.c.JOBS_LOCK:
+            finalizer=next(k for k,v in self.c.JOBS.items() if v['kind']=='report-finalize')
+        latest=self.job(finalizer)['result']
+        self.assertEqual(self.job(latest)['status'],'done')
+        self.assertIn('最后一分钟新知识',self.request('/api/v1/report')[1]['report']['markdown'])
 
     def test_no_transcript_and_no_cloud_policy(self):
         self.assertEqual(self.request('/api/v1/report',{})[0],400)

@@ -13,8 +13,10 @@ def source_chunks(snapshot, limit=5500):
     rows = []
     for line in snapshot.get('lines', []):
         rows.append((line.get('t', ''), '转写', line.get('text', '')))
+    line_times = {line.get('id'): line.get('t', '') for line in snapshot.get('lines', [])}
     for note in snapshot.get('notes', []):
-        rows.append((note.get('t', ''), '个人笔记', note.get('text', note.get('body', ''))))
+        timestamp = note.get('t') or line_times.get(note.get('line_id')) or '未标时'
+        rows.append((timestamp, '个人笔记', note.get('text', note.get('body', ''))))
     for review in snapshot.get('reviews', []):
         rows.append((review.get('t', ''), '个人疑问', json.dumps(review, ensure_ascii=False)))
     block, times = '', []

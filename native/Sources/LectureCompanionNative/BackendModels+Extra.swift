@@ -83,3 +83,22 @@ struct ReviewMessage: Codable, Hashable, Sendable, Identifiable {
     var content: String
     var id: String { role + content.prefix(24) }
 }
+
+// MARK: - 课后报告
+
+struct ReportPayload: Codable, Hashable, Sendable {
+    var markdown: String = ""
+    var status: String = "idle"
+    var generatedAt: String = ""
+    var model: String = ""
+    var error: String = ""
+
+    enum CodingKeys: String, CodingKey {
+        case markdown, status, model, error
+        case generatedAt = "generated_at"
+    }
+}
+
+struct ReportResponse: Decodable, Sendable {
+    var report: ReportPayload?
+}

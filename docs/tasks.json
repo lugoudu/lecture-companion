@@ -26,8 +26,8 @@
     {
       "id": "LC-002",
       "title": "联网生成有出处的完整课堂笔记与纪要",
-      "status": "todo",
-      "owner": null,
+      "status": "in_review",
+      "owner": "RubyDeer / Codex backend",
       "depends_on": [
         "LC-001"
       ],
@@ -36,7 +36,9 @@
         "长课分章处理且结果可溯源",
         "失败可恢复且不损坏课堂材料",
         "联网与有效模型配置要求明确"
-      ]
+      ],
+      "branch": "task/lc-002-backend",
+      "verification": "报告后端已实现并合入；7 项报告专项测试通过，原生 report 增量/重置和集成验证通过。真实长课云生成的内容覆盖率、可读性与耗时仍待人工验收。"
     },
     {
       "id": "LC-003",

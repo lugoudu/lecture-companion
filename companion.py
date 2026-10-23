@@ -995,7 +995,16 @@ def finish_session(asr_timeout=None, summarize=True):
             STATE.update(summary_status='error', summary_error=str(exc))
         path = save_notes()
         if summarize and STATE.snapshot()['lines'] and LLM_HOLDER['llm']:
-            request_report()
+            def final_report():
+                # A manually requested report may still reflect an earlier transcript.
+                # Wait for it, then snapshot the fully flushed lesson for the final report.
+                while True:
+                    with JOBS_LOCK:
+                        pending = any(j['kind'] == 'report' and j['status'] == 'running' for j in JOBS.values())
+                    if not pending:
+                        return request_report(regenerate=True)
+                    time.sleep(.05)
+            start_job('report-finalize', final_report)
         return path
 
 

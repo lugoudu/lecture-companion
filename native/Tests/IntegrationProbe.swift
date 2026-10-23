@@ -37,6 +37,17 @@ struct IntegrationProbe {
             nextLine: 3, hasMore: false, revision: 3))
         require(model.lines.map(\.id) == [3])
         require(model.notes.first?.text == "笔记")
+        model.apply(StateDelta(sessionId: "new", reset: false, state: BackendState(),
+            lines: [], nextLine: 3, hasMore: false, revision: 4,
+            report: ReportPayload(markdown: "完整报告", status: "done")))
+        require(model.report?.markdown == "完整报告")
+        model.apply(StateDelta(sessionId: "new", reset: false, state: BackendState(),
+            lines: [], nextLine: 3, hasMore: false, revision: 4))
+        require(model.report?.markdown == "完整报告")
+        model.apply(StateDelta(sessionId: "next", reset: true, state: BackendState(),
+            lines: [], nextLine: 0, hasMore: false, revision: 0))
+        require(model.report == nil)
+        print("PASS: native report delta, unchanged preservation, session reset")
         print("PASS: native same-ID revision, removals, notes and session reset")
     }
 

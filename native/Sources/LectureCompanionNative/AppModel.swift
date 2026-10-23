@@ -48,11 +48,12 @@ final class AppModel {
     // MARK: 导航与历史
 
     enum Section: String, CaseIterable, Identifiable {
-        case live, review, history
+        case live, report, review, history
         var id: String { rawValue }
         var title: String {
             switch self {
             case .live: "听课"
+            case .report: "课后报告"
             case .review: "待复习"
             case .history: "历史课堂"
             }
@@ -60,6 +61,7 @@ final class AppModel {
         var symbol: String {
             switch self {
             case .live: "waveform"
+            case .report: "doc.richtext"
             case .review: "checklist"
             case .history: "clock.arrow.circlepath"
             }
@@ -74,6 +76,8 @@ final class AppModel {
     private(set) var loadingArchive = false
     private var archiveCache: [String: SessionDetail] = [:]
     var tutorTarget: ReviewItem?
+    private(set) var report: ReportPayload?
+    private(set) var generatingReport = false
     var fontScale: Double = 1
     var followToken = 0
     var scrollTarget: Int?
@@ -263,6 +267,7 @@ final class AppModel {
     func apply(_ delta: StateDelta) {
         if delta.reset || delta.sessionId != sessionID {
             sessionID = delta.sessionId
+            if !isArchive { report = nil }
             lines.removeAll(); cards.removeAll(); reviews.removeAll(); notes.removeAll()
             lineIDs.removeAll()
             nextLine = 0
@@ -282,6 +287,7 @@ final class AppModel {
         lines.sort { $0.id < $1.id }
         if let cards = delta.cards { self.cards = cards }
         if let reviews = delta.reviews { self.reviews = reviews }
+        if !isArchive, let report = delta.report { self.report = report }
         nextLine = delta.nextLine
         revision = delta.revision
         state = delta.state
@@ -455,15 +461,8 @@ final class AppModel {
         section = .live
         scrollTarget = nil
 
-        // 本节课已结束（/finish 已保存并停采）：旧进程只会拒绝 /start，
-        // 直接结束它再起一节，不等优雅退出。
-        backend?.terminate()
-        backend = nil; client = nil; baseURL = nil
-        restarting = false
-        stoppingForQuit = false
-        safeToExit = false
-        phase = .idle
-        launch()
+        // Graceful shutdown drains accepted report jobs before the next lesson.
+        relaunch()
     }
 
     /// 从历史详情返回列表：只关闭当前查看，不切换分区。
@@ -568,6 +567,18 @@ final class AppModel {
         }
     }
 
+    func exportReport() {
+        guard let report, !report.markdown.isEmpty else { return }
+        let panel = NSSavePanel()
+        let stamp = (archive?.startedAt ?? state.startedAt).prefix(10)
+        panel.nameFieldStringValue = "课堂报告-\(stamp).md"
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url {
+            do { try report.markdown.write(to: url, atomically: true, encoding: .utf8) }
+            catch { lastError = "报告导出失败：" + error.localizedDescription }
+        }
+    }
+
     func exportNotes() {
         guard let client else { return }
         Task { @MainActor in
@@ -580,6 +591,84 @@ final class AppModel {
                     try markdown.write(to: url, atomically: true, encoding: .utf8)
                 }
             } catch { lastError = error.localizedDescription }
+        }
+    }
+
+    // MARK: 课后报告
+
+    /// 报告页地址；与阅读页同源。
+    var reportURL: URL? {
+        guard let baseURL else { return nil }
+        return URL(string: baseURL.absoluteString + "/reading/report.html")
+    }
+
+    /// 要推给网页的报告状态。生成中优先显示 running。
+    var reportForWeb: ReportPayload? {
+        if generatingReport && !isArchive {
+            var p = report ?? ReportPayload()
+            p.status = "running"
+            return p
+        }
+        return report
+    }
+
+    func loadReport(file: String? = nil) {
+        guard let client else { return }
+        let expectedSession = sessionID
+        report = nil
+        Task { @MainActor in
+            do {
+                let loaded = try await client.report(file: file)
+                guard archiveFile == file, sessionID == expectedSession else { return }
+                report = loaded
+            } catch {
+                guard archiveFile == file, sessionID == expectedSession else { return }
+                // 兼容不支持报告接口的旧后端
+                let text = error.localizedDescription
+                report = text.contains("404")
+                    ? ReportPayload(status: "idle")
+                    : ReportPayload(status: "error", error: text)
+            }
+        }
+    }
+
+    func generateReport() {
+        guard !isArchive else {
+            lastError = "历史课堂报告仅供查看，不能为当前课堂发起生成。"
+            loadReport(file: archiveFile)
+            return
+        }
+        guard let client, !generatingReport else { return }
+        let expectedSession = sessionID
+        generatingReport = true
+        Task { @MainActor in
+            defer { generatingReport = false }
+            do {
+                let job = try await client.generateReport()
+                _ = try await Self.awaitJob(job.jobId, client: client)
+                let loaded = try await client.report()
+                guard !isArchive, sessionID == expectedSession else { return }
+                report = loaded
+            } catch {
+                guard !isArchive, sessionID == expectedSession else { return }
+                var failed = report ?? ReportPayload()
+                failed.status = "error"
+                failed.error = error.localizedDescription
+                report = failed
+            }
+        }
+    }
+
+    func handleReportIntent(_ name: String, _ value: String?) {
+        switch name {
+        case "generateReport": generateReport()
+        case "leaveReport": section = isArchive ? .history : .live
+        case "jumpToTime":
+            if let t = value, let line = displayLines.first(where: { $0.t == t }) {
+                scrollTarget = line.id
+                section = isArchive ? .history : .live
+            }
+        default: append(log: "报告页意图未处理：\(name)")
         }
     }
 
