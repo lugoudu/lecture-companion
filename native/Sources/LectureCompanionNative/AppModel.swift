@@ -115,6 +115,10 @@ final class AppModel {
            let url = URL(string: attach) {
             baseURL = url
             client = BackendClient(baseURL: url)
+            if let name = ProcessInfo.processInfo.environment["LC_SECTION"],
+               let target = Section(rawValue: name) {
+                section = target
+            }
             phase = .ready
             startPolling()
             return
@@ -613,14 +617,17 @@ final class AppModel {
     }
 
     func loadReport(file: String? = nil) {
+        print("[report] load start file=\(file ?? "-") client=\(client != nil)")
         guard let client else { return }
         let expectedSession = sessionID
         report = nil
         Task { @MainActor in
             do {
                 let loaded = try await client.report(file: file)
-                guard archiveFile == file, sessionID == expectedSession else { return }
+                guard archiveFile == file else { return }
+                if !expectedSession.isEmpty, sessionID != expectedSession { return }
                 report = loaded
+                print("[report] loaded status=\(loaded?.status ?? "nil") chars=\(loaded?.markdown.count ?? 0)")
             } catch {
                 guard archiveFile == file, sessionID == expectedSession else { return }
                 // 兼容不支持报告接口的旧后端

@@ -37,6 +37,9 @@ struct ContentView: View {
                 print("[settings] openSettings() called")
             }
         }
+        .task {
+            if model.section == .report { model.loadReport(file: model.archiveFile) }
+        }
         .onChange(of: model.section) { _, section in
             if section == .history { model.loadSessions() }
             if section == .report { model.loadReport(file: model.archiveFile) }
