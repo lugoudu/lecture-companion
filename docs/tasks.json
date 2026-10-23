@@ -38,13 +38,13 @@
         "联网与有效模型配置要求明确"
       ],
       "branch": "task/lc-002-backend",
-      "verification": "报告后端已实现并合入；7 项报告专项测试通过，原生 report 增量/重置和集成验证通过。真实长课云生成的内容覆盖率、可读性与耗时仍待人工验收。"
+      "verification": "报告后端已实现并合入；7 项报告专项测试通过，原生 report 增量/重置和集成验证通过。历史课堂报告生成（POST /report 可选 file、写回该课堂 JSON、GET /settings 广播 report_archive）已于 2026-10-23 合入 main（f474768，Codex 实现、PinkMarsh 验收）：unittest 71 通过、smoke 与 dev check 通过、socket 层抽查 capability/404/穿越拒绝/缓存短路通过。真实长课云生成的内容覆盖率、可读性与耗时仍待人工验收。"
     },
     {
       "id": "LC-003",
       "title": "固化阅读页 WebKit 空态布局回归验证",
       "status": "todo",
-      "owner": null,
+      "owner": "PinkMarsh",
       "depends_on": [
         "LC-001"
       ],
