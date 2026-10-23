@@ -148,6 +148,12 @@ final class AppModel {
            let url = URL(string: attach) {
             baseURL = url
             client = BackendClient(baseURL: url)
+            // attach 模式没有 .ready 事件，能力字段在此补拉，保证核验行为与真实流程一致。
+            Task { @MainActor in
+                if let settings = try? await client?.settings() {
+                    reportArchiveSupported = settings.reportArchive
+                }
+            }
             if let file = ProcessInfo.processInfo.environment["LC_ARCHIVE"], !file.isEmpty {
                 viewArchivedReport(file: file)
             }
