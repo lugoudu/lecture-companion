@@ -416,8 +416,8 @@ SYS_PROMPT = (
 )
 
 
-def llm_post(llm, messages, temperature=0.3):
-    return learning.post(llm, messages, temperature)
+def llm_post(llm, messages, temperature=0.3, extra=None):
+    return learning.post(llm, messages, temperature, extra=extra)
 
 
 def llm_concepts(llm, window):

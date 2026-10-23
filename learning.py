@@ -105,11 +105,14 @@ def friendly_error(exc):
     return '模型响应无法读取，请稍后重试。'
 
 
-def post(llm, messages, temperature=0.3):
+def post(llm, messages, temperature=0.3, extra=None):
     if not llm:
         raise ValueError('请先在设置中配置 AI 助教。')
-    data = json.dumps({'model': llm['model'], 'messages': messages,
-                       'temperature': temperature, 'max_tokens': 4096}).encode()
+    payload = {'model': llm['model'], 'messages': messages,
+               'temperature': temperature, 'max_tokens': 4096}
+    if extra:
+        payload.update(extra)
+    data = json.dumps(payload).encode()
     req = urllib.request.Request(llm['base'].rstrip('/') + '/chat/completions', data=data,
           headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + llm['key']})
     try:
