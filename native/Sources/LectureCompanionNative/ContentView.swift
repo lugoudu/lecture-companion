@@ -40,6 +40,9 @@ struct ContentView: View {
         .task {
             if model.section == .report { model.loadReport(file: model.archiveFile) }
         }
+        .onChange(of: model.archiveFile) { _, file in
+            if model.section == .report { model.loadReport(file: file) }
+        }
         .onChange(of: model.section) { _, section in
             if section == .history { model.loadSessions() }
             if section == .report { model.loadReport(file: model.archiveFile) }
@@ -210,6 +213,8 @@ struct ContentView: View {
             Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
             Text("正在查看历史课堂 · 只读").font(.system(size: 11.5)).foregroundStyle(.secondary)
             Spacer()
+            Button("课后报告") { model.openReport() }
+                .buttonStyle(.glass)
             Button("接着上这节课") { model.continueFromArchive() }
                 .disabled(model.busy || model.phase != .ready)
                 .buttonStyle(.glassProminent)
@@ -228,6 +233,10 @@ struct ContentView: View {
             ToolbarItem(placement: .navigation) { statusCapsule }
 
             if model.lessonFinished {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("课后报告", systemImage: "doc.richtext") { model.openReport() }
+                        .help("查看这节课的课后报告")
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button("新课堂", systemImage: "plus.circle") { model.startNewLesson() }
                         .help("结束本节并启动新的后端进程开始下一节课")

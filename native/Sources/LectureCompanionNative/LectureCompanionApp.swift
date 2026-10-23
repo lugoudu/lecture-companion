@@ -31,6 +31,8 @@ struct LectureCompanionApp: App {
                     .keyboardShortcut("r", modifiers: [.command, .shift])
                 Button("导出笔记…") { model.exportNotes() }
                     .keyboardShortcut("e", modifiers: [.command])
+                Button("课后报告") { model.openReport() }
+                    .keyboardShortcut("r", modifiers: [.command])
             }
         }
 

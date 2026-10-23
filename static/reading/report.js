@@ -156,6 +156,15 @@
       show('error');
       return;
     }
+    // 历史课堂：后端支持生成就给按钮，否则说明只读
+    var canGen = !report.archived || !!report.canGenerate;
+    document.getElementById('retryBtn').hidden = !canGen;
+    document.getElementById('generateBtn').hidden = !canGen;
+    el.idle.querySelector('.state-title').textContent =
+      canGen ? '还没有课后报告' : '这节课堂没有保存报告';
+    el.idle.querySelector('.state-body').textContent =
+      canGen ? '根据这节课的转写稿整理知识点，生成后可在此阅读。'
+             : '历史课堂的报告只能查看，不能重新生成。';
     show('idle');
   }
 
@@ -218,10 +227,14 @@
       '- 01:45 ReLU 与训练稳定性'
     ].join('\n');
     var state = q.get('state') || 'done';
+    var archived = q.has('archived');
+    var canGen = q.has('cangen');
     setTimeout(function () {
       if (state === 'running') setReport({ status: 'running' });
+      else if (state === 'idle') setReport({ status: 'idle', archived: archived, canGenerate: archived ? canGen : true });
       else if (state === 'error') setReport({ status: 'error', error: '模型调用超时，请重试' });
-      else if (state === 'idle') setReport({ status: 'idle' });
+      else if (state === 'idle') setReport({ status: 'idle', archived: archived, canGenerate: archived ? canGen : true });
+      else if (archived) setReport({ status: 'idle', archived: true });
       else setReport({ status: 'done', markdown: demo, generated_at: '2026-10-23 11:02', model: 'deepseek-flash' });
     }, 250);
   } else {

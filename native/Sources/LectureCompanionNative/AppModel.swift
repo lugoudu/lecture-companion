@@ -78,6 +78,10 @@ final class AppModel {
     var tutorTarget: ReviewItem?
     private(set) var report: ReportPayload?
     private(set) var generatingReport = false
+    private var reportToken = 0
+    /// 后端支持给历史课堂生成报告
+    private(set) var reportArchiveSupported = false
+    private var inFlightReportFile: String?
     var fontScale: Double = 1
     var followToken = 0
     var scrollTarget: Int?
@@ -115,6 +119,9 @@ final class AppModel {
            let url = URL(string: attach) {
             baseURL = url
             client = BackendClient(baseURL: url)
+            if let file = ProcessInfo.processInfo.environment["LC_ARCHIVE"], !file.isEmpty {
+                viewArchivedReport(file: file)
+            }
             if let name = ProcessInfo.processInfo.environment["LC_SECTION"],
                let target = Section(rawValue: name) {
                 section = target
@@ -173,6 +180,11 @@ final class AppModel {
             dataDir = URL(filePath: event.dataDir)
             client = BackendClient(baseURL: url)
             sessionID = event.sessionId
+            Task { @MainActor in
+                if let settings = try? await client?.settings() {
+                    reportArchiveSupported = settings.reportArchive
+                }
+            }
             nextLine = 0
             revision = -1
             lineIDs.removeAll()
@@ -616,20 +628,40 @@ final class AppModel {
         return report
     }
 
+    /// 直接查看某节历史课堂的报告（不加载整节课正文）。
+    func viewArchivedReport(file: String) {
+        archiveFile = file
+        section = .report
+        loadReport(file: file)
+    }
+
+    /// 从听课/历史页跳到课后报告。
+    func openReport() {
+        section = .report
+        loadReport(file: archiveFile)
+    }
+
     func loadReport(file: String? = nil) {
+        if inFlightReportFile == file { return }
+        inFlightReportFile = file
         print("[report] load start file=\(file ?? "-") client=\(client != nil)")
         guard let client else { return }
         let expectedSession = sessionID
         report = nil
         Task { @MainActor in
+            defer { inFlightReportFile = nil }
             do {
+                print("[report] fetching \(file ?? "-")")
                 let loaded = try await client.report(file: file)
+                print("[report] fetched chars=\(loaded?.markdown.count ?? 0)")
                 guard archiveFile == file else { return }
                 if !expectedSession.isEmpty, sessionID != expectedSession { return }
+                reportToken += 1
                 report = loaded
                 print("[report] loaded status=\(loaded?.status ?? "nil") chars=\(loaded?.markdown.count ?? 0)")
             } catch {
-                guard archiveFile == file, sessionID == expectedSession else { return }
+                print("[report] load failed: \(error.localizedDescription)")
+                guard archiveFile == file else { return }
                 // 兼容不支持报告接口的旧后端
                 let text = error.localizedDescription
                 report = text.contains("404")
@@ -640,24 +672,28 @@ final class AppModel {
     }
 
     func generateReport() {
-        guard !isArchive else {
-            lastError = "历史课堂报告仅供查看，不能为当前课堂发起生成。"
-            loadReport(file: archiveFile)
+        guard let client, !generatingReport else { return }
+        let targetFile = isArchive ? archiveFile : nil
+        if isArchive && !reportArchiveSupported {
+            lastError = "当前后端不支持为历史课堂生成报告，请先更新后端。"
+            reportToken += 1
             return
         }
-        guard let client, !generatingReport else { return }
         let expectedSession = sessionID
         generatingReport = true
         Task { @MainActor in
             defer { generatingReport = false }
             do {
-                let job = try await client.generateReport()
+                let job = try await client.generateReport(file: targetFile)
                 _ = try await Self.awaitJob(job.jobId, client: client)
-                let loaded = try await client.report()
-                guard !isArchive, sessionID == expectedSession else { return }
+                let loaded = try await client.report(file: targetFile)
+                guard !isArchive || archiveFile == targetFile else { return }
+                guard isArchive || sessionID == expectedSession else { return }
+                reportToken += 1
                 report = loaded
             } catch {
-                guard !isArchive, sessionID == expectedSession else { return }
+                guard !isArchive || archiveFile == targetFile else { return }
+                guard isArchive || sessionID == expectedSession else { return }
                 var failed = report ?? ReportPayload()
                 failed.status = "error"
                 failed.error = error.localizedDescription

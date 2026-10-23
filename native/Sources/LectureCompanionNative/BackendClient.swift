@@ -102,8 +102,10 @@ struct BackendClient: Sendable {
     }
 
     @discardableResult
-    func generateReport(regenerate: Bool = true) async throws -> JobCreated {
-        try await post("/api/v1/report", body: ["regenerate": regenerate])
+    func generateReport(regenerate: Bool = true, file: String? = nil) async throws -> JobCreated {
+        var body: [String: Any] = ["regenerate": regenerate]
+        if let file { body["file"] = file }
+        return try await post("/api/v1/report", body: body)
     }
 
     // MARK: 设置 / 历史 / 追问
