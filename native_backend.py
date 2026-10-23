@@ -113,7 +113,7 @@ class BackendRuntime:
     def status(self):
         with self.c.STATE.lock:
             d = self.c.STATE.d
-            state = copy.deepcopy({k: v for k, v in d.items() if k not in ('lines', 'cards', 'reviews')})
+            state = copy.deepcopy({k: v for k, v in d.items() if k not in ('lines', 'cards', 'reviews', 'report_history')})
             state.update(line_count=len(d['lines']), card_count=len(d['cards']), review_count=len(d['reviews']))
         return self.runtime_fields(state)
 
@@ -248,6 +248,10 @@ class BackendRuntime:
             raise APIError('shutting_down', '正在保存并退出，请等待完成。', 409)
         if path == '/shutdown':
             return {'ok': True, 'job_id': self.request_shutdown(body.get('summarize', True))}
+        if path == '/report':
+            if self.args.no_llm:
+                raise APIError('cloud_disabled', '后端以 --no-llm 启动，不能生成报告。', 409)
+            return {'ok': True, 'job_id': c.request_report(body.get('regenerate', False))}
         if path == '/finish':
             with c.BEGIN_LOCK:
                 started = c.SESSION['started']
@@ -369,6 +373,12 @@ def handler_class(runtime):
                     self.success({'sessions': c.session_list()})
                 elif path == '/api/v1/session':
                     self.success({'session': c.load_session(query.get('file', [''])[0])})
+                elif path == '/api/v1/report':
+                    snap = c.load_session(query['file'][0]) if query.get('file') else c.STATE.snapshot()
+                    report = snap.get('report', c.reporting.empty_report())
+                    if query.get('file') and report.get('status') == 'running' and query['file'][0] != c.SESSION_TS:
+                        report = dict(report, status='error', error='上次报告生成中断。原有内容已保留。')
+                    self.success({'report': report})
                 elif path == '/api/v1/jobs':
                     job_id = query.get('id', [''])[0]
                     with c.JOBS_LOCK:
@@ -404,10 +414,10 @@ def handler_class(runtime):
                     raise ValueError('操作接口不接受查询参数。')
                 path = parsed.path[len('/api/v1'):]
                 if path not in ('/start', '/pause', '/resume', '/save', '/llm', '/settings', '/settings/test',
-                                '/review', '/review/update', '/ask', '/finish', '/shutdown') + transcript_tools.PATHS:
+                                '/review', '/review/update', '/ask', '/finish', '/shutdown', '/report') + transcript_tools.PATHS:
                     raise APIError('not_found', '接口不存在。', 404)
                 body = self._read_json()
-                for field in ('on', 'done', 'summarize'):
+                for field in ('on', 'done', 'summarize', 'regenerate'):
                     if field in body and not isinstance(body[field], bool):
                         raise ValueError(field + ' 必须是布尔值。')
                 for field in ('line_id', 'card_id'):

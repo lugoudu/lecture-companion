@@ -1,0 +1,107 @@
+import json
+import re
+import threading
+import unittest
+from unittest.mock import patch
+
+import reporting
+import test_native_backend as fixtures
+
+
+def fake_map(llm, messages, **kwargs):
+    if '仅返回JSON' not in messages[0]['content']:
+        return '本讲依次介绍全部主题。'
+    text = messages[-1]['content']
+    timestamps = re.findall(r'^\[([^]]+)\]', text, re.M)
+    return json.dumps({'overview': '本段概览', 'topics': [
+        {'title': '主题'+t, 't': t, 'body': '原文讲解：'+text} for t in dict.fromkeys(timestamps)],
+        'terms': [{'term': '术语'+timestamps[-1], 'definition': '来自本段'}]}, ensure_ascii=False)
+
+
+class ReportGenerationTests(unittest.TestCase):
+    def test_full_long_source_tail_notes_and_doubts_survive(self):
+        snap = {'lines': [{'t': '%02d:00'%i, 'text': '知识点%d'%i+'甲'*700} for i in range(90)],
+                'notes': [{'t': '89:00', 'text': '我的末尾笔记'}],
+                'reviews': [{'t': '89:00', 'title': '最后疑问'}]}
+        result = reporting.generate({}, snap, fake_map)
+        for i in range(90):
+            self.assertIn('知识点%d'%i, result)
+        self.assertIn('我的末尾笔记', result)
+        self.assertIn('最后疑问', result)
+        for section in ('本讲概览', '知识点', '术语表', '值得回看的位置'):
+            self.assertIn('## '+section, result)
+
+    def test_oversized_single_line_is_split_without_losing_text_or_time(self):
+        text = ''.join(str(i)+'字' for i in range(5000))
+        chunks = list(reporting.source_chunks({'lines':[{'t':'88:12','text':text}]}))
+        self.assertGreater(len(chunks),1)
+        self.assertEqual(''.join(c.split('转写：',1)[1].rstrip('\n') for c,_ in chunks),text)
+        self.assertTrue(all('88:12' in ts and len(c)<=5500 for c,ts in chunks))
+
+    def test_malformed_or_unattributed_generation_fails(self):
+        snap={'lines':[{'t':'00:01','text':'知识点'}]}
+        for response in ['{}', '{"topics":', json.dumps({'overview':'概览','topics':[{'title':'虚构','body':'讲解','t':'99:99'}],'terms':[]})]:
+            with self.assertRaises(ValueError):
+                reporting.generate({},snap,lambda *a:response)
+
+
+class ReportAPITests(unittest.TestCase):
+    setUp = fixtures.NativeBackendTests.setUp
+    tearDown = fixtures.NativeBackendTests.tearDown
+    request = fixtures.NativeBackendTests.request
+    job = fixtures.NativeBackendTests.job
+    def prepare(self):
+        self.c.STATE.update(lines=[{'id':1,'t':'00:12','text':'完整课堂末尾','line_revision':0}])
+        self.c.llm_post=fake_map
+
+    def test_report_lifecycle_delta_history_retry_and_validation(self):
+        self.prepare()
+        self.assertEqual(self.request('/api/v1/report')[1]['report']['status'],'idle')
+        self.assertEqual(self.request('/api/v1/report',{'regenerate':'yes'})[0],400)
+        gate=threading.Event();entered=threading.Event()
+        def slow(*args,**kwargs):
+            entered.set();gate.wait(2);return fake_map(*args,**kwargs)
+        self.c.llm_post=slow
+        _,a=self.request('/api/v1/report',{})
+        self.assertTrue(entered.wait(1))
+        _,b=self.request('/api/v1/report',{'regenerate':True})
+        self.assertEqual(a['job_id'],b['job_id'])
+        self.assertEqual(self.request('/api/v1/report')[1]['report']['status'],'running')
+        gate.set();self.assertEqual(self.job(a['job_id'])['status'],'done')
+        report=self.request('/api/v1/report')[1]['report']
+        self.assertIn('完整课堂末尾',report['markdown'])
+        delta=self.request('/api/v1/state')[1]
+        self.assertEqual(delta['report'],report)
+        unchanged=self.request('/api/v1/state?session_id=%s&revision=%s'%(delta['session_id'],delta['revision']))[1]
+        self.assertIsNone(unchanged['report'])
+        saved=self.request('/api/v1/report?file='+self.c.SESSION_TS)[1]
+        self.assertEqual(saved['report'],report)
+        self.c.llm_post=lambda *a: (_ for _ in ()).throw(RuntimeError('网络错误'))
+        _,r=self.request('/api/v1/report',{'regenerate':True})
+        self.assertEqual(self.job(r['job_id'])['status'],'error')
+        failed=self.request('/api/v1/report')[1]['report']
+        self.assertEqual(failed['markdown'],report['markdown'])
+        self.assertEqual(failed['status'],'error')
+        self.c.llm_post=fake_map
+        _,r=self.request('/api/v1/report',{'regenerate':True})
+        self.assertEqual(self.job(r['job_id'])['status'],'done')
+        self.assertEqual(len(self.c.STATE.snapshot()['report_history']),1)
+        self.assertNotEqual(self.request('/api/v1/report?file=../../config')[0],200)
+
+    def test_finish_triggers_report_and_old_archives_are_idle(self):
+        self.prepare();self.c.SESSION['started']=True
+        _,r=self.request('/api/v1/finish',{})
+        self.assertEqual(self.job(r['job_id'])['status'],'done')
+        with self.c.JOBS_LOCK:
+            jobs=[k for k,v in self.c.JOBS.items() if v['kind']=='report']
+        self.assertEqual(len(jobs),1)
+        self.assertEqual(self.job(jobs[0])['status'],'done')
+        p=self.root/'sessions'/'20000101-000000.json'
+        p.write_text(json.dumps({'lines':[], 'session_id':'old'}))
+        self.assertEqual(self.request('/api/v1/report?file='+p.stem)[1]['report']['status'],'idle')
+
+    def test_no_transcript_and_no_cloud_policy(self):
+        self.assertEqual(self.request('/api/v1/report',{})[0],400)
+        self.prepare();self.runtime.args.no_llm=True
+        self.assertEqual(self.request('/api/v1/report',{})[0],409)
+

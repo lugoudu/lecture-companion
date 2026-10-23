@@ -30,6 +30,7 @@ import wave
 import uuid
 from urllib.parse import urlparse, parse_qs
 import learning
+import reporting
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -53,6 +54,7 @@ SESSION_TS = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
 SESSION_ID = uuid.uuid4().hex
 PERSIST_LOCK = threading.Lock()
 FINISH_LOCK = threading.Lock()
+REPORT_LOCK = threading.Lock()
 ASR_DONE = threading.Event()
 ASR_THREAD = None
 REFINEMENT_QUEUE = None
@@ -142,6 +144,7 @@ class Store:
                  "save_on": True, "llm_on": False, "save_file": "",
                  "session_id": SESSION_ID, "session_ts": SESSION_TS,
                  "reviews": [], "notes": [], "removed_lines": [], "revision": 0, "ai_status": "未开启",
+                 "report": reporting.empty_report(), "report_history": [],
                  "summary_status": "idle", "summary_error": "", "note_file": ""}
 
     def update(self, **kw):
@@ -163,7 +166,7 @@ class Store:
             candidates = [l for l in d['lines'] if l['id'] > after_line]
             page = candidates[:limit]
             cursor = page[-1]['id'] if page else max(after_line, horizon)
-            state = {k: v for k, v in d.items() if k not in ('lines', 'cards', 'reviews', 'notes', 'removed_lines')}
+            state = {k: v for k, v in d.items() if k not in ('lines', 'cards', 'reviews', 'notes', 'removed_lines', 'report', 'report_history')}
             state.update(line_count=len(d['lines']), card_count=len(d['cards']), review_count=len(d['reviews']))
             changed = revision != d['revision']
             return copy.deepcopy({'session_id': d['session_id'], 'reset': reset,
@@ -173,6 +176,7 @@ class Store:
                 'notes': d.get('notes', []) if changed else None,
                 'next_line': cursor, 'has_more': len(candidates) > limit, 'revision': d['revision'],
                 'cards': d['cards'] if changed else None,
+                'report': d['report'] if changed else None,
                 'reviews': d['reviews'] if changed else None})
 
 
@@ -921,6 +925,49 @@ def ask_review(body):
     return start_job('ask', answer, key='ask:' + review['id'])
 
 
+def update_report(report):
+    with STATE.lock:
+        STATE.d['report'] = report
+        STATE.d['revision'] += 1
+    persist_session(strict=True)
+
+
+def request_report(regenerate=False):
+    # Acceptance is serialized, including the transition to running and job creation.
+    with REPORT_LOCK:
+        snap = STATE.snapshot()
+        old = snap['report']
+        with JOBS_LOCK:
+            for jid, job in JOBS.items():
+                if job['kind'] == 'report' and job['status'] == 'running':
+                    return jid
+        if old['status'] == 'done' and not regenerate:
+            return start_job('report', lambda: {'report': old})
+        if not snap['lines']:
+            raise ValueError('本节暂无转写，无法生成课后报告。')
+        llm = copy.deepcopy(LLM_HOLDER['llm'])
+        update_report(dict(old, status='running', error=''))
+        def generate():
+            try:
+                if not llm:
+                    raise ValueError('请先在设置中配置 AI 助教，然后重试生成报告。')
+                markdown = reporting.generate(llm, snap, call=llm_post)
+                report = dict(markdown=markdown, status='done',
+                    generated_at=datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                    model=llm.get('model', ''), error='')
+                with STATE.lock:
+                    if old.get('markdown'):
+                        STATE.d['report_history'].append(dict(copy.deepcopy(old), status='done', error=''))
+                update_report(report)
+                return {'report': report}
+            except Exception as exc:
+                # Retry failures keep the previous successful Markdown and metadata.
+                error = str(exc)[:250]
+                update_report(dict(old, status='error', error=error))
+                raise
+        return start_job('report', generate)
+
+
 def finish_session(asr_timeout=None, summarize=True):
     with BEGIN_LOCK:
         if not SESSION['started']:
@@ -946,7 +993,10 @@ def finish_session(asr_timeout=None, summarize=True):
             STATE.update(summary_status='done')
         except Exception as exc:
             STATE.update(summary_status='error', summary_error=str(exc))
-        return save_notes()
+        path = save_notes()
+        if summarize and STATE.snapshot()['lines'] and LLM_HOLDER['llm']:
+            request_report()
+        return path
 
 
 def session_list():
