@@ -43,7 +43,7 @@
     {
       "id": "LC-004",
       "title": "课后报告挂载与目标隔离修复",
-      "status": "in_progress",
+      "status": "done",
       "owner": "PinkMarsh / RubyDeer",
       "depends_on": [
         "LC-002"
@@ -53,7 +53,9 @@
         "报告目标（live/历史文件）在加载、生成、增量与导航中严格隔离，不错发不错写",
         "工具栏与网页按钮的能力、生成中、错误状态一致",
         "真实原生窗口四态截图验收 + 后端隔离 API 回归通过"
-      ]
+      ],
+      "branch": "main（28e302e/b1c9870 前端，77fd968 契约回归）",
+      "verification": "Codex 校核确认 reportPane 从未挂载等 6 项缺陷；PinkMarsh 修复挂载/ReportTarget 目标隔离/能力字段下发/report.js 孤立管道行死循环，新增探针目标隔离测试；Codex 交付 11 项契约回归（未发现后端违约）。check_native 9 项、unittest 全量、smoke、dev check 通过。实机四态（idle/running/error/done）与 live 白屏回归经原生窗口验证；真实端到端为 193609 生成 7516 字报告（deepseek-flash，约 15 秒）并正确写回该课堂文件。已安装到 ~/Applications 的旧构建仍含白屏缺陷，待升级。"
     },
     {
       "id": "LC-003",
