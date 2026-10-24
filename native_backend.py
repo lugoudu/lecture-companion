@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from collections import OrderedDict
 from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse, unquote
@@ -443,6 +444,8 @@ def handler_class(runtime):
             except (ValueError, KeyError, TypeError) as exc:
                 self.failure(exc)
             except Exception:
+                # stdout 是机器可读的生命周期流；异常栈写 stderr，原生端 backendLog 会收录。
+                traceback.print_exc(file=sys.stderr)
                 self.failure(APIError('internal_error', '操作失败，请检查后端日志与存储空间。', 500))
 
     return NativeHandler

@@ -46,6 +46,11 @@ codesign --force --sign - --timestamp=none "$APP" >/dev/null 2>&1 || {
   echo "签名失败，继续（仍可本地运行）" >&2
 }
 
+# LaunchServices 注册工具：--install 块与尾部退注册共用。
+# 必须在使用前定义——脚本启用 set -u，此前定义位于 --install 块之后，
+# mdfind 命中散落副本时会以 “LSREGISTER: unbound variable” 中止安装尾段。
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
 if [ "${INSTALL}" -eq 1 ]; then
   echo "==> 安装到 ~/Applications（启动台可见）"
   mkdir -p "$HOME/Applications"
@@ -57,7 +62,8 @@ if [ "${INSTALL}" -eq 1 ]; then
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
     -u "${APP}" >/dev/null 2>&1 || true
   # 同 bundle id 的其它副本（备份、测试拷贝）会抢走启动台入口，一律退注册
-  BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$HOME/Applications/${APP_NAME}.app" 2>/dev/null || true)
+  # 注意指向 Info.plist 文件本身：PlistBuddy 不能直接读 .app 包目录。
+  BID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$HOME/Applications/${APP_NAME}.app/Contents/Info.plist" 2>/dev/null || true)
   if [ -n "${BID}" ]; then
     mdfind "kMDItemCFBundleIdentifier == '${BID}'" 2>/dev/null | while IFS= read -r other; do
       case "${other}" in
@@ -72,7 +78,6 @@ fi
 
 # 构建产物不要参与 LaunchServices：它和安装版同 bundle id，
 # 一旦被注册（例如直接跑过它做测试），启动台就会指向项目目录里的这一份。
-LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 "${LSREGISTER}" -u "${APP}" >/dev/null 2>&1 || true
 if [ -d "$HOME/Applications/${APP_NAME}.app" ]; then
   "${LSREGISTER}" -f "$HOME/Applications/${APP_NAME}.app" >/dev/null 2>&1 || true

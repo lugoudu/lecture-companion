@@ -238,7 +238,6 @@
       if (state === 'running') setReport({ status: 'running' });
       else if (state === 'idle') setReport({ status: 'idle', archived: archived, canGenerate: archived ? canGen : true });
       else if (state === 'error') setReport({ status: 'error', error: '模型调用超时，请重试' });
-      else if (state === 'idle') setReport({ status: 'idle', archived: archived, canGenerate: archived ? canGen : true });
       else if (archived) setReport({ status: 'idle', archived: true });
       else setReport({ status: 'done', markdown: demo, generated_at: '2026-10-23 11:02', model: 'deepseek-flash' });
     }, 250);

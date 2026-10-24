@@ -25,7 +25,7 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.request
+import traceback
 import wave
 import uuid
 from urllib.parse import urlparse, parse_qs
@@ -1167,6 +1167,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError) as exc:
             self.json({'ok': False, 'error': str(exc)[:200]}, 400)
         except Exception:
+            traceback.print_exc(file=sys.stderr)
             self.json({'ok': False, 'error': '操作失败，请检查磁盘空间和应用日志。'}, 500)
 
     def action(self, path, body):

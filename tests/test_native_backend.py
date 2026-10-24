@@ -1,6 +1,8 @@
 import concurrent.futures
+import contextlib
 import importlib.util
 import http.client
+import io
 import json
 from pathlib import Path
 import signal
@@ -300,6 +302,18 @@ class NativeBackendTests(unittest.TestCase):
         self.assertEqual(self.request('/health')[0], 200)
         _, shutdown = self.request('/api/v1/shutdown', {'summarize': False})
         self.assertEqual(self.job(shutdown['job_id'])['status'], 'done')
+
+    def test_internal_error_logs_traceback_and_returns_500(self):
+        err = io.StringIO()
+        with patch.object(self.runtime, 'dispatch', side_effect=RuntimeError('backend boom')), \
+                contextlib.redirect_stderr(err):
+            code, body = self.request('/api/v1/start', {})
+        self.assertEqual(code, 500)
+        self.assertEqual(body['error']['code'], 'internal_error')
+        self.assertIn('操作失败，请检查后端日志', body['error']['message'])
+        # “请检查后端日志”必须真的有日志可查：stderr 应收录完整异常栈。
+        self.assertIn('Traceback', err.getvalue())
+        self.assertIn('RuntimeError: backend boom', err.getvalue())
 
     def reading_fixture(self):
         self.c.STATIC = self.root / 'static'
