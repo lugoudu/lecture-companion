@@ -620,6 +620,31 @@ final class AppModel {
         }
     }
 
+    /// 把多节历史课堂合并为一节全新课堂：后端生成新会话文件、源课堂不动。
+    /// 成功后刷新列表并直接打开新会话的归档阅读。
+    func mergeSessions(_ files: [String]) {
+        guard let client, !busy else { return }
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let merged = try await client.mergeSessions(files)
+                let listing = try await client.sessions()
+                sessions = listing.rows
+                sessionsTotalBytes = listing.totalBytes
+                loadTitles()
+                if let row = sessions.first(where: { $0.file == merged.file }) {
+                    archiveCache.removeValue(forKey: merged.file)
+                    openArchive(row)
+                } else {
+                    lastError = "合并已完成，但在历史列表中找不到新课堂。"
+                }
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
     func setReviewDone(_ item: ReviewItem, done: Bool) {
         guard !isArchive, let client else { return }
         Task { @MainActor in

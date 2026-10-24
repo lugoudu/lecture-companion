@@ -49,8 +49,8 @@ stdout 为逐行 JSON，stderr 为日志，原生端应持续消费两条管道�
 | GET /api/v1/state | session_id、after_line、revision、limit | 下述增量结构 |
 | GET /api/v1/settings | 无 | provider、profiles、llm_enabled、save_media、cloud_disabled；不返回密钥 |
 | GET /api/v1/jobs?id=… | job_id | job_id、kind、key、status；完成后 result，失败后 error 字符串 |
-| GET /api/v1/sessions | 无 | sessions 数组：file、started_at、lines 数量、reviews 数量、session_id、recordings_count（该课录音文件数）、recordings_bytes（该课录音字节数，无录音为 0）；顶层 total_bytes 为全部在档课堂录音字节合计；最近最多 100 条 |
-| GET /api/v1/session?file=… | sessions 返回的 file，不带 .json | session：完整历史课堂 |
+| GET /api/v1/sessions | 无 | sessions 数组：file、started_at、lines 数量、reviews 数量、cards 数量、report 状态（idle/running/done/error，缺省 idle）、session_id、recordings_count（该课录音文件数）、recordings_bytes（该课录音字节数，无录音为 0）；顶层 total_bytes 为全部在档课堂录音字节合计；最近最多 100 条 |
+| GET /api/v1/session?file=… | sessions 返回的 file，不带 .json | session：完整历史课堂。file 是合法 `[0-9-]+` 名但文件不存在时返回 404、`session_not_found`；名字非法仍是 400 `invalid_request` |
 | GET /api/v1/notes.md | 可选 file，省略表示当前课 | UTF-8 Markdown 下载；保存对话框由原生端实现 |
 
 ## 增量状态：唯一状态存储
@@ -96,6 +96,7 @@ stdout 为逐行 JSON，stderr 为日志，原生端应持续消费两条管道�
 | /api/v1/review | 可选 line_id / card_id / title | review；省略位置则标记当前原句/正在说的内容 |
 | /api/v1/review/update | `{"id":"…","done":true}`，可加 title | ok；更新掌握状态 |
 | /api/v1/ask | `{"review_id":"…","question":"…"}` | job_id；答案随后写入对应 review.messages |
+| /api/v1/sessions/merge | `{"files":["20261021-193609-987133","20261021-195755-416285"]}` | file：新会话 stem；语义见「多课堂合并」一节 |
 | /api/v1/finish | `{"summarize":true}`（默认 true） | job_id；停止录音、等待尾句、保存原文后可生成总结；进程不退出 |
 | /api/v1/shutdown | `{"summarize":true}`（默认 true） | job_id；阻止新操作、等待已有任务、保存并退出进程 |
 
@@ -156,3 +157,15 @@ HTML 请使用 `src="bridge.js"`、`href="katex/katex.min.css"` 这样的相对�
 - 每个新版本成功生成后，旧正文保留在课堂 JSON 的 report_history 中；失败保留原 report.markdown 与元信息，状态改为 error。没有历史版本切换 UI/API；notes.md 导出保持原有含义。
 - 生成针对请求时的课堂快照；生成期间的后续转写/编辑需重新生成。历史课堂的 POST 生成尚不支持，前端不得把当前课堂生成当成历史课堂重建。
 - 90 分钟课在 60 秒完成尚未实测，不作为超时承诺。网络慢时可离开报告页；退出流程等待已受理任务，超时保持后端运行。历史 running 状态只有在没有对应运行任务时，读取才显示中断 error；重试可重新生成。
+
+## 多课堂合并（多课堂合并域 v1）
+
+- `POST /api/v1/sessions/merge`，JSON `{"files":["<stem1>","<stem2>",…]}`，返回 `{file:"<新stem>"}`。files 必须是 ≥2 个互不相同、匹配 `[0-9-]+` 的会话 stem；类型/数量/格式非法返回 400；任一文件不存在返回 404、`session_not_found`。建议带 Idempotency-Key：同 key 重放返回同一结果，不重复建文件；换 key 再发会再生成一个新合并文件。
+- **非破坏**：合并只新建 `sessions/<新微秒时间戳stem>.json`（temp+rename 原子写），所有源会话文件保持原样，仍正常出现在 GET /api/v1/sessions 列表并可直接加载。
+- 合并顺序：按 started_at 升序拼接；started_at 只有分钟分辨率，同分钟时按文件名决胜，保证顺序稳定。
+- 行 id 全局重编号 1..N（各行会话内 id 从 1 起，直接拼接必然冲突）。每行附 `source`（来源会话 stem）；笔记 notes、疑问 reviews 的 line_id 按映射表重定向，映射不到的锚点置空（line_id 可空）。
+- 术语卡 cards 按归一化术语（去空白连字符、小写）去重：同名卡合并为一张，保留首见会话的字段，occurrences 汇聚去重并整体重定向；存活卡片重编 id 1..M，顶层 line_id/t/created_at 一并迁移。
+- 时间戳 t 为课内相对时长，合并按源会话顺序做**累计偏移**（后续课堂加上前面课堂的总时长，取各源 elapsed 与最长行时间戳的较大值），使合并课堂的时间戳整体单调、报告「值得回看的位置」可唯一定位。原会话内的 t 保持相对关系。
+- 新会话带全新 `session_id`、`session_ts`=新 stem、新 `started_at`（合并时刻）、`status='stopped'`；`report` 置 idle、`report_history` 清空、`removed_lines` 丢弃（陈旧行号，归档链路不消费）；顶层附 `merged_from`（按序的来源 stem 列表）。
+- 合并产物走现有归档链路：可被 GET /api/v1/session 加载、生成报告（POST /api/v1/report）、导出 notes.md。
+- **录音语义**：合并课堂自身没有录音——顶层 `recordings` 为空，enrich 的「恰好 1 条录音」近似 span 合成分支不适用于合并会话。逐行 audio span 保留原 file 并附 `source_session`；GET /api/v1/session 与 GET /api/v1/audio 会按 span 的 `source_session`（服务端快照事实，不信任请求参数）回到各来源课堂的 `recordings/lecture-<source>*.wav` 定位原录音，沿用目录安全检查。**可回放的前提是来源录音文件仍在**：来源录音被删后，该 span 不再带 url（阅读页有兜底提示），会话阅读不受影响。源会话自身从未开启保存录音（无 wav）时，合并课堂同样没有逐行回放。

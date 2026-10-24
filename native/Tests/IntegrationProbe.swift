@@ -95,6 +95,7 @@ struct IntegrationProbe {
 
     /// 录音整理域：sessions 响应对旧后端（缺 recordings_bytes/recordings_count/total_bytes）
     /// 与新后端都必须解码成功——Optional 字段缺失时得 nil，绝不能让整个历史列表解码失败。
+    /// 多课堂合并域：cards/report 是新字段，旧后端缺失时按默认值（0 / "idle"）解码。
     func testSessionsListingDecoding() throws {
         let legacy = #"{"ok":true,"api_version":1,"sessions":[{"file":"20261021-193609","started_at":"2026-10-21 19:36","lines":3,"reviews":0,"session_id":"abc"}]}"#
         let legacyResponse = try JSONDecoder().decode(SessionsResponse.self, from: Data(legacy.utf8))
@@ -102,10 +103,14 @@ struct IntegrationProbe {
         require(legacyResponse.sessions[0].recordingsBytes == nil && legacyResponse.sessions[0].recordingsCount == nil,
                 "旧后端缺 key 必须解码为 nil")
         require(legacyResponse.totalBytes == nil)
-        let fresh = #"{"ok":true,"api_version":1,"sessions":[{"file":"20261021-193609","started_at":"2026-10-21 19:36","lines":3,"reviews":0,"session_id":"abc","recordings_count":2,"recordings_bytes":40038444}],"total_bytes":40038444}"#
+        require(legacyResponse.sessions[0].cards == 0 && legacyResponse.sessions[0].report == "idle",
+                "旧后端缺 cards/report 必须落到默认值，不得解码失败")
+        let fresh = #"{"ok":true,"api_version":1,"sessions":[{"file":"20261021-193609","started_at":"2026-10-21 19:36","lines":3,"reviews":0,"cards":38,"report":"done","session_id":"abc","recordings_count":2,"recordings_bytes":40038444}],"total_bytes":40038444}"#
         let freshResponse = try JSONDecoder().decode(SessionsResponse.self, from: Data(fresh.utf8))
         require(freshResponse.sessions[0].recordingsBytes == 40038444)
         require(freshResponse.sessions[0].recordingsCount == 2)
+        require(freshResponse.sessions[0].cards == 38)
+        require(freshResponse.sessions[0].report == "done")
         require(freshResponse.totalBytes == 40038444)
         require(DiskUsageFormat.text(40038444).contains("MB"), "字节要格式化成文件占用文案")
         print("PASS: sessions listing decoding (legacy & fresh payloads)")

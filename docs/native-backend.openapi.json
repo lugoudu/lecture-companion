@@ -710,6 +710,15 @@
                           "reviews": {
                             "type": "integer"
                           },
+                          "cards": {
+                            "type": "integer",
+                            "description": "Concept card count (added with session merge support)"
+                          },
+                          "report": {
+                            "type": "string",
+                            "enum": ["idle", "running", "done", "error"],
+                            "description": "Report status of this lesson (added with session merge support)"
+                          },
                           "session_id": {
                             "type": "string"
                           },
@@ -725,6 +734,8 @@
                           "started_at",
                           "lines",
                           "reviews",
+                          "cards",
+                          "report",
                           "session_id",
                           "recordings_count",
                           "recordings_bytes"
@@ -892,6 +903,129 @@
             }
           }
         ]
+      }
+    },
+    "/api/v1/sessions/merge": {
+      "post": {
+        "summary": "Merge archived lessons into one brand-new session file; sources untouched",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "api_version": {
+                      "type": "integer",
+                      "const": 1
+                    },
+                    "file": {
+                      "type": "string",
+                      "description": "Stem of the newly created merged session"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "api_version",
+                    "file"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "files must be a list of at least two distinct [0-9-]+ stems",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Request or service error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Any requested lesson file missing (session_not_found)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request or service error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Request or service error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": "Replay with the same key returns the same merged file without creating another."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "files": {
+                    "type": "array",
+                    "minItems": 2,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[0-9-]+$"
+                    }
+                  }
+                },
+                "required": [
+                  "files"
+                ]
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/notes.md": {

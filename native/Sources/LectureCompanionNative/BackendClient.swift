@@ -140,6 +140,14 @@ struct BackendClient: Sendable {
         return SessionsListing(rows: response.sessions, totalBytes: response.totalBytes)
     }
 
+    /// 把多节历史课堂在后端合并成一个全新会话；返回新会话的 file（stem）。
+    struct MergeResponse: Decodable, Sendable { var file: String }
+
+    @discardableResult
+    func mergeSessions(_ files: [String]) async throws -> MergeResponse {
+        try await post("/api/v1/sessions/merge", body: ["files": files])
+    }
+
     func session(file: String) async throws -> SessionDetail {
         var comps = URLComponents(url: baseURL.appending(path: "/api/v1/session"),
                                   resolvingAgainstBaseURL: false)!

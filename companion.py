@@ -1080,6 +1080,8 @@ def session_list():
             d = json.loads(p.read_text(encoding='utf-8'))
             row = {'file': p.stem, 'started_at': d.get('started_at', p.stem),
                    'lines': len(d['lines']), 'reviews': len(d.get('reviews', [])),
+                   'cards': len(d.get('cards', [])),
+                   'report': (d.get('report') or {}).get('status', 'idle'),
                    'session_id': d['session_id']}
             row.update(_recording_usage(rec_dir, p.stem))
             rows.append(row)
@@ -1117,6 +1119,148 @@ def load_session(name):
     snap = json.loads(p.read_text(encoding='utf-8'))
     snap.setdefault('session_ts', name)
     return enrich(data_root(), snap, name)
+
+
+def _t_seconds(value):
+    """'MM:SS'（分钟可超 99）→ 秒；非法值返回 None。"""
+    try:
+        minutes, seconds = str(value).split(':')
+        return int(minutes) * 60 + float(seconds)
+    except (ValueError, AttributeError):
+        return None
+
+
+def _t_format(seconds):
+    seconds = max(0, int(round(seconds)))
+    return '%02d:%02d' % (seconds // 60, seconds % 60)
+
+
+def _session_duration_seconds(snap):
+    """该节课的相对时长：优先 elapsed，兜底取最长行时间戳。"""
+    candidates = [_t_seconds(snap.get('elapsed'))]
+    candidates += [_t_seconds(line.get('t')) for line in snap.get('lines', [])]
+    return max([value for value in candidates if value is not None], default=0.0)
+
+
+def merge_sessions(files):
+    """把多节历史课堂合并为一个全新会话文件；所有源文件保持原样。
+
+    - 源按 started_at 升序拼接（分钟分辨率下再按文件名决胜，顺序稳定）；
+    - lines 全局重编号 1..N，每行带 source（来源文件 stem），行内 audio span
+      附 source_session，供录音回放按来源课堂定位原录音；
+    - t 时间戳按源会话顺序做累计偏移（后续课堂加上前面课堂的总时长）；
+    - cards 按归一化术语去重合并 occurrences 并重编 id 1..M；
+      notes/reviews 的 line_id 按映射表重定向，无法映射的置空；
+    - 丢弃 removed_lines（陈旧行号，归档链路不消费）；report 置 idle。
+    """
+    if (not isinstance(files, list) or len(files) < 2 or len(set(files)) != len(files)
+            or not all(isinstance(name, str) and re.fullmatch(r'[0-9-]+', name) for name in files)):
+        raise ValueError('请提供至少两个互不相同的合法课堂记录。')
+    folder = data_root() / 'sessions'
+    with PERSIST_LOCK:
+        sources = []
+        for name in files:
+            path = folder / (name + '.json')
+            if not path.is_file():
+                raise FileNotFoundError('课堂记录不存在。')
+            sources.append((name, json.loads(path.read_text(encoding='utf-8'))))
+        sources.sort(key=lambda item: (item[1].get('started_at') or item[0], item[0]))
+
+        offsets, id_maps = {}, {}
+        running = 0.0
+        for name, snap in sources:
+            offsets[name] = running
+            id_maps[name] = {}
+            running += _session_duration_seconds(snap)
+
+        lines, reviews, notes = [], [], []
+        next_id = 1
+        for name, snap in sources:
+            offset = offsets[name]
+            id_map = id_maps[name]
+            for line in snap.get('lines', []):
+                item = copy.deepcopy(line)
+                seconds = _t_seconds(item.get('t'))
+                if seconds is not None:
+                    item['t'] = _t_format(seconds + offset)
+                item['id'] = next_id
+                item['source'] = name
+                for span in item.get('audio', []):
+                    span.pop('url', None)
+                    span['source_session'] = name
+                id_map[line.get('id')] = (next_id, item['t'])
+                lines.append(item)
+                next_id += 1
+
+        cards, by_term = [], {}
+        for name, snap in sources:
+            offset = offsets[name]
+            id_map = id_maps[name]
+            for card in snap.get('cards', []):
+                key = re.sub(r"\s-+", "", str(card.get('term', '')).lower())
+                target = by_term.get(key)
+                if target is None:
+                    target = copy.deepcopy(card)
+                    target['occurrences'] = []
+                    cards.append(target)
+                    by_term[key] = target
+                    anchor = id_map.get(card.get('line_id'))
+                    target['line_id'] = anchor[0] if anchor else None
+                    stamped = anchor[1] if anchor else _t_format(
+                        offset + (_t_seconds(card.get('t')) or 0.0))
+                    target['t'] = stamped
+                    target['created_at'] = _t_format(
+                        offset + (_t_seconds(card.get('created_at')) or 0.0))
+                for ref in card.get('occurrences', []):
+                    mapped = id_map.get(ref.get('line_id'))
+                    if not mapped:
+                        continue
+                    new_ref = {'line_id': mapped[0], 't': mapped[1]}
+                    if new_ref not in target['occurrences']:
+                        target['occurrences'].append(new_ref)
+        for index, card in enumerate(cards, 1):
+            card['id'] = index
+
+        for name, snap in sources:
+            offset = offsets[name]
+            id_map = id_maps[name]
+            for review in snap.get('reviews', []):
+                item = copy.deepcopy(review)
+                anchor = id_map.get(item.get('line_id'))
+                item['line_id'] = anchor[0] if anchor else None
+                seconds = _t_seconds(item.get('t'))
+                if seconds is not None:
+                    item['t'] = _t_format(seconds + offset)
+                reviews.append(item)
+            for note in snap.get('notes', []):
+                item = copy.deepcopy(note)
+                anchor = id_map.get(item.get('line_id'))
+                item['line_id'] = anchor[0] if anchor else None
+                notes.append(item)
+
+        folder.mkdir(exist_ok=True)
+        base = datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+        stem, attempt = base, 0
+        while (folder / (stem + '.json')).exists():
+            attempt += 1
+            stem = '%s-%d' % (base, attempt)
+        merged = {'status': 'stopped', 'engine': '', 'source': 'merge', 'llm': '',
+                  'started': True, 'started_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                  'elapsed': _t_format(running), 'partial': '',
+                  'lines': lines, 'cards': cards, 'note': '', 'summary': '',
+                  'in_rms': 0.0, 'in_peak': 0.0,
+                  'save_on': False, 'llm_on': False, 'save_file': '',
+                  'session_id': uuid.uuid4().hex, 'session_ts': stem,
+                  'reviews': reviews, 'notes': notes, 'removed_lines': [],
+                  'revision': 0, 'ai_status': '未开启',
+                  'report': reporting.empty_report(), 'report_history': [],
+                  'summary_status': 'idle', 'summary_error': '', 'note_file': '',
+                  'merged_from': [name for name, _ in sources]}
+        path = folder / (stem + '.json')
+        temp = path.with_suffix('.tmp')
+        temp.write_text(json.dumps(merged, ensure_ascii=False), encoding='utf-8')
+        temp.replace(path)
+        return {'file': stem}
 
 
 class Handler(BaseHTTPRequestHandler):

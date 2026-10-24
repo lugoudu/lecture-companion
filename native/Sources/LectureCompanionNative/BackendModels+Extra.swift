@@ -43,6 +43,10 @@ struct SessionRow: Decodable, Identifiable, Hashable, Sendable {
     var startedAt: String = ""
     var lines: Int = 0
     var reviews: Int = 0
+    /// 术语卡数量与报告状态：合并前的选择判断依赖它们。
+    /// 旧后端不返回时按默认值解码，绝不让整个历史列表解码失败。
+    var cards: Int = 0
+    var report: String = "idle"
     var sessionId: String = ""
     /// 该课录音文件数与字节数。旧后端不返回这两个 key，
     /// 必须 Optional 让合成解码走 decodeIfPresent，否则整个列表会解码失败。
@@ -52,11 +56,40 @@ struct SessionRow: Decodable, Identifiable, Hashable, Sendable {
     var id: String { file }
 
     enum CodingKeys: String, CodingKey {
-        case file, lines, reviews
+        case file, lines, reviews, cards, report
         case startedAt = "started_at"
         case sessionId = "session_id"
         case recordingsCount = "recordings_count"
         case recordingsBytes = "recordings_bytes"
+    }
+
+    init(file: String, startedAt: String = "", lines: Int = 0, reviews: Int = 0,
+         cards: Int = 0, report: String = "idle", sessionId: String = "",
+         recordingsCount: Int? = nil, recordingsBytes: Int? = nil) {
+        self.file = file
+        self.startedAt = startedAt
+        self.lines = lines
+        self.reviews = reviews
+        self.cards = cards
+        self.report = report
+        self.sessionId = sessionId
+        self.recordingsCount = recordingsCount
+        self.recordingsBytes = recordingsBytes
+    }
+
+    /// 照 ReportPayload 的兼容先例：所有非关键 key 缺失时取默认值，
+    /// 只有 file 仍是必需字段。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        file = try c.decode(String.self, forKey: .file)
+        startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt) ?? ""
+        lines = try c.decodeIfPresent(Int.self, forKey: .lines) ?? 0
+        reviews = try c.decodeIfPresent(Int.self, forKey: .reviews) ?? 0
+        cards = try c.decodeIfPresent(Int.self, forKey: .cards) ?? 0
+        report = try c.decodeIfPresent(String.self, forKey: .report) ?? "idle"
+        sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId) ?? ""
+        recordingsCount = try c.decodeIfPresent(Int.self, forKey: .recordingsCount)
+        recordingsBytes = try c.decodeIfPresent(Int.self, forKey: .recordingsBytes)
     }
 }
 

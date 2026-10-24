@@ -294,6 +294,11 @@ class BackendRuntime:
             except FileNotFoundError:
                 raise APIError('session_not_found', '课堂记录不存在。', 404)
             return {'ok': True, 'job_id': job_id}
+        if path == '/sessions/merge':
+            try:
+                return c.merge_sessions(body.get('files'))
+            except FileNotFoundError:
+                raise APIError('session_not_found', '课堂记录不存在。', 404)
         if path == '/finish':
             with c.BEGIN_LOCK:
                 started = c.SESSION['started']
@@ -417,7 +422,14 @@ def handler_class(runtime):
                     self.success({'sessions': sessions,
                                   'total_bytes': sum(r.get('recordings_bytes', 0) for r in sessions)})
                 elif path == '/api/v1/session':
-                    self.success({'session': c.load_session(query.get('file', [''])[0])})
+                    try:
+                        session = c.load_session(query.get('file', [''])[0])
+                    except ValueError as exc:
+                        # 名字非法仍是 400；缺文件与 POST /report 语义对齐为 404。
+                        if str(exc) == '课堂记录不存在。':
+                            raise APIError('session_not_found', '课堂记录不存在。', 404)
+                        raise
+                    self.success({'session': session})
                 elif path == '/api/v1/report':
                     with c.REPORT_LOCK:
                         snap = c.load_session(query['file'][0]) if query.get('file') else c.STATE.snapshot()
@@ -464,7 +476,8 @@ def handler_class(runtime):
                     raise ValueError('操作接口不接受查询参数。')
                 path = parsed.path[len('/api/v1'):]
                 if path not in ('/start', '/pause', '/resume', '/save', '/llm', '/settings', '/settings/test',
-                                '/review', '/review/update', '/ask', '/finish', '/shutdown', '/report') + transcript_tools.PATHS:
+                                '/review', '/review/update', '/ask', '/finish', '/shutdown', '/report',
+                                '/sessions/merge') + transcript_tools.PATHS:
                     raise APIError('not_found', '接口不存在。', 404)
                 body = self._read_json()
                 for field in ('on', 'done', 'summarize', 'regenerate'):
