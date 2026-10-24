@@ -10,6 +10,7 @@
   'use strict';
 
   var PROTOCOL_VERSION = 1;
+  var PAUSE_HINT = '请先暂停转写，再整理课堂笔记。'; // 与后端 pause_required 文案一致（transcript_tools.py）
 
   var handlers = (window.webkit && window.webkit.messageHandlers) || {};
   var nativeBridge = handlers.lc || null;
@@ -51,6 +52,16 @@
   }
   function editable() { return !readOnly && lessonState.status !== 'stopped'; }
   function notesEditable() { return editable() && lessonState.paused; }
+  // 课堂已开始、还没暂停：显示禁用态入口提示「先暂停再记笔记」；空课堂（未 started）不显示
+  function notesHint() { return editable() && lessonState.started && !lessonState.paused; }
+  function pauseHintButton(label) {
+    // 不用 disabled 属性：WKWebView 不给 disabled 控件派发 click，提示将永远无法触发
+    var b = document.createElement('button');
+    b.type = 'button'; b.className = 'link link-hint'; b.textContent = label;
+    b.setAttribute('aria-disabled', 'true'); b.title = PAUSE_HINT;
+    b.addEventListener('click', function () { toast(PAUSE_HINT); });
+    return b;
+  }
   function request(name, payload, complete) {
     var id = String(++requestSequence);
     requests.set(id, complete || function () {});
@@ -112,6 +123,7 @@
         request('undoLine', {lineId:data.id}, function(error) { if (error) toast(error); });
       }));
       if (notesEditable()) bar.appendChild(button('添加笔记', function () { beginEditor(entry.node, '', 'addNote', {lineId:data.id}, data.id); }));
+      else if (notesHint()) bar.appendChild(pauseHintButton('记笔记'));
     }
     if (data.locked) {
       var badge = document.createElement('span'); badge.className = 'meta'; badge.textContent = '已改';
@@ -121,6 +133,7 @@
   }
   function refreshActions() { lines.forEach(function(entry) { if (!editor || editor.lineId !== entry.data.id) lineActions(entry); }); }
   function renderNotes() {
+    disarmNoteDelete(); // 重挂笔记节点前先清掉两段式删除的待确认状态，避免指向已脱离文档的按钮
     if (editor) return;
     lines.forEach(function(entry) {
       var previous = entry.node.querySelector('.line-notes'); if (previous) previous.remove();
@@ -131,16 +144,34 @@
     noteFooter.textContent = '';
     lessonNotes.filter(function(n) { return n.line_id == null; }).forEach(function(n) { noteFooter.appendChild(noteNode(n)); });
     if (notesEditable()) noteFooter.appendChild(button('添加整节课笔记', function () { beginEditor(noteFooter, '', 'addNote', {}, null); }));
+    else if (notesHint()) noteFooter.appendChild(pauseHintButton('整节课笔记'));
+  }
+  // 两段式删除：全页共享一份待确认状态，先后点两条笔记不会同时停在「确认删除？」
+  var noteDeleteArmed = null; // {id, button, timer}
+  function disarmNoteDelete() {
+    if (!noteDeleteArmed) return;
+    clearTimeout(noteDeleteArmed.timer);
+    if (noteDeleteArmed.button) noteDeleteArmed.button.textContent = '删除';
+    noteDeleteArmed = null;
   }
   function noteNode(note) {
     var node = document.createElement('div'); node.className = 'lesson-note';
     var text = document.createElement('p'); text.textContent = '笔记：' + note.text; node.appendChild(text);
     if (notesEditable()) {
       node.appendChild(button('编辑', function () { beginEditor(node, note.text, 'updateNote', {id:note.id}, note.line_id); }));
-      node.appendChild(button('删除', function () {
+      var remove = button('删除', function () {
         if (editor) { toast('请先保存或取消当前编辑'); return; }
-        request('deleteNote', {id:note.id}, function(error) { if (error) toast(error); });
-      }));
+        if (!noteDeleteArmed || noteDeleteArmed.id !== note.id) {
+          disarmNoteDelete();
+          remove.textContent = '确认删除？';
+          noteDeleteArmed = {id: note.id, button: remove, timer: setTimeout(disarmNoteDelete, 3000)};
+          return;
+        }
+        disarmNoteDelete();
+        request('deleteNote', {id: note.id}, function(error) { if (error) toast(error); });
+      });
+      remove.addEventListener('blur', function () { if (noteDeleteArmed && noteDeleteArmed.id === note.id) disarmNoteDelete(); });
+      node.appendChild(remove);
     }
     return node;
   }
@@ -450,6 +481,7 @@
 
     resetSession: function (isReadOnly) {
       editor = null; requests.clear(); lessonNotes = []; lessonState = {}; noteFooter.textContent = '';
+      disarmNoteDelete();
       playback = []; ++playbackGeneration;
       if (player) { player.pause(); player.removeAttribute('src'); player.load(); player.hidden = true; playerLabel.textContent = ''; }
       lines.forEach(function (entry) { entry.node.remove(); });
