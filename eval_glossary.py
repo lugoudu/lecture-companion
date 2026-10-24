@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """词典覆盖测评：TTS 模拟各讲语汇 → 文件模式端到端 → 统计术语命中/漏网。
-用法：.venv/bin/python eval_glossary.py [--regen]  （--regen 用于补词条后复测）"""
+用法：.venv/bin/python eval_glossary.py [--regen]  （--regen 用于补词条后复测）
+
+卡片来源：文件模式落盘的 sessions/*.json 里 STATE.d['cards'] 的 term 字段
+（主程序 stdout 已不打印卡片行）。真实 sessions/notes/recordings 不是测试
+材料：跑前快照、跑后只读并清理本轮新增文件，既有文件一律不动。
+"""
 import hashlib
 import json
 import re
@@ -12,6 +17,9 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 TMP = Path("/tmp/lc_eval")
 TMP.mkdir(exist_ok=True)
+
+# 测评可能写入的真实数据目录与文件型（差集清理只删本轮新增）
+DATA_GLOBS = (("sessions", "*.json"), ("notes", "notes-*.md"), ("recordings", "transcript-*.md"))
 
 # 每段一段课堂口语，keys=应命中卡片的 glossary 词条（zh 或 en 别名）
 CLIPS = {
@@ -61,21 +69,77 @@ def tts(name, text):
     return wav
 
 
+def data_snapshot(root=None):
+    """跑前快照数据目录，供跑后差集识别本轮新增文件。"""
+    root = Path(root or BASE)
+    snap = {}
+    for sub, pattern in DATA_GLOBS:
+        folder = root / sub
+        snap[(sub, pattern)] = set(folder.glob(pattern)) if folder.is_dir() else set()
+    return snap
+
+
+def new_files(snapshot, sub, pattern, root=None):
+    """本轮新增的文件 = 当前目录内容 − 跑前快照。"""
+    root = Path(root or BASE)
+    folder = root / sub
+    return set(folder.glob(pattern)) - snapshot[(sub, pattern)] if folder.is_dir() else set()
+
+
+def cards_from_sessions(snapshot, root=None):
+    """从本轮新增的 session JSON 里读概念卡 term。"""
+    terms = []
+    for p in sorted(new_files(snapshot, "sessions", "*.json", root)):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except ValueError:
+            print("警告：跳过无法解析的 session 文件 %s" % p.name, file=sys.stderr)
+            continue
+        terms += [c["term"] for c in data.get("cards", []) if c.get("term")]
+    return terms
+
+
+def cleanup_new(snapshot, root=None):
+    """只删除本轮测评新增的测试产物，既有真实课堂数据一律不动。"""
+    removed = []
+    for sub, pattern in DATA_GLOBS:
+        for p in sorted(new_files(snapshot, sub, pattern, root)):
+            try:
+                p.unlink()
+                removed.append(p)
+            except OSError:
+                pass
+    return removed
+
+
 def run_asr(wav):
-    """文件模式跑识别，stdout 里抓【卡片】行。"""
-    r = subprocess.run(
-        [str(BASE / ".venv/bin/python"), str(BASE / "companion.py"),
-         "--source", "file", "--file", str(wav), "--no-llm"],
-        capture_output=True, text=True, timeout=600, cwd=BASE)
-    cards = re.findall(r"【卡片】(.+?)（", r.stdout)
-    # 清掉本轮产生的笔记文件
-    for n in (BASE / "notes").glob("notes-*.md"):
-        n.unlink()
-    return cards
+    """文件模式跑识别，卡片从本轮落盘的 session JSON 读取并清理本轮产物。"""
+    snap = data_snapshot()
+    try:
+        r = subprocess.run(
+            [str(BASE / ".venv/bin/python"), str(BASE / "companion.py"),
+             "--source", "file", "--file", str(wav), "--no-llm"],
+            capture_output=True, text=True, timeout=600, cwd=BASE)
+        if r.returncode != 0:
+            raise RuntimeError("companion 文件模式退出码 %s：%s"
+                               % (r.returncode, r.stderr.strip()[-200:]))
+        return cards_from_sessions(snap)
+    finally:
+        cleanup_new(snap)
 
 
 def norm(s):
     return re.sub(r"[\s\-–]+", "", s).lower()
+
+
+def score(cards, keys, canonical):
+    """卡片 term 列表对预期 keys 的命中统计（键先映射到词典规范名再比对）。"""
+    card_set = {norm(c) for c in cards}
+    hit, miss = [], []
+    for k in keys:
+        ck = canonical.get(norm(k), norm(k))   # 键 → 规范名
+        (hit if any(ck in c or c in ck for c in card_set) else miss).append(k)
+    return hit, miss
 
 
 def glossary():
@@ -94,14 +158,7 @@ def main():
     for name, spec in CLIPS.items():
         wav = tts(name, spec["text"])
         cards = run_asr(wav)
-        card_set = {norm(c) for c in cards}
-        hit, miss = [], []
-        for k in spec["keys"]:
-            ck = canonical.get(norm(k), norm(k))   # 键 → 规范名
-            if any(ck in c or c in ck for c in card_set):
-                hit.append(k)
-            else:
-                miss.append(k)
+        hit, miss = score(cards, spec["keys"], canonical)
         total_hit += len(hit)
         total_miss += len(miss)
         report[name] = (len(spec["keys"]), hit, miss)

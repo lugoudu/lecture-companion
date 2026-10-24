@@ -309,9 +309,6 @@ def add_card(term, cat, ex, why, src, context="", line_id=None):
     persist_session()
 
 
-PREV_TAIL = {"text": ""}                 # 上一句尾窗，用于跨句匹配被停顿切断的术语
-
-
 def next_line_id():
     return 1 + max([0] + [l['id'] for l in STATE.d['lines']] + [x['id'] for x in STATE.d.get('removed_lines', [])])
 
@@ -354,11 +351,11 @@ def commit_text(text, line_id=None, provisional=False, audio=None):
         return line_id
     push_pending(text, line_id)
     # 跨句窗口：老师停顿可能把一个术语切成两句（如「…防奖励」+「作弊」），
-    # 拿上一句尾巴拼上本句再匹配；冷却机制保证不会因此重复出卡
+    # 实现方式是就地扫描行列表取上一行（id 更小的最近一行）的末尾 50 字，
+    # 拼上本句再做词典匹配；冷却机制保证不会因此重复出卡
     with STATE.lock:
         previous = next((l["text"][-50:] for l in reversed(STATE.d["lines"]) if l["id"] < line_id), "")
     window = (previous + " " + text).strip()
-    PREV_TAIL["text"] = text[-50:]
     joined = re.sub(r"[\s\-–]+", "", window.lower())
     # 折叠英文小写串内的相邻重复块（如 grpo grpo → grpo），否则词边界匹配会失败
     joined = re.sub(r"[a-z0-9]{4,}",

@@ -4,11 +4,8 @@ three-stage
 GLM
 general language model
 GLM-130B
-glm 130b
 ChatGLM
 GLM-4.5
-glm 4.5
-glm4.5
 AgentBench
 智谱
 zhipu
@@ -63,7 +60,6 @@ CBOW
 continuous bag-of-words
 跳字模型
 skip-gram
-skipgram
 层次softmax
 hierarchical softmax
 负采样
@@ -86,7 +82,6 @@ ConvS2S
 scaled dot-product
 dot-product attention
 qkv
-q k v
 query key value
 除以根号d
 root d
@@ -96,7 +91,6 @@ multi-head attention
 multihead
 自注意力
 self attention
-self-attention
 因果掩码
 causal mask
 掩码
@@ -159,7 +153,6 @@ DeepSeek MoE
 共享专家
 shared expert
 FlashAttention
-flash attention
 flashattention-2
 在线softmax
 online softmax
@@ -167,7 +160,6 @@ SRAM与HBM
 sram
 hbm
 io aware
-io-aware
 稀疏注意力
 sparse attention
 s2-attention
@@ -210,7 +202,6 @@ mirage
 损失视角
 loss perspective
 pre-training loss
-loss-perspective
 数据污染
 data contamination
 contamination
@@ -245,7 +236,6 @@ bon
 test-time scaling
 tts
 inference scaling
-test time scaling
 test times scaling
 推理算力
 RAG
@@ -306,6 +296,7 @@ markov decision
 reward hypothesis
 策略
 policy
+π
 价值函数
 value function
 state value
@@ -315,7 +306,6 @@ v function
 bellman
 bellman equation
 Q-learning
-q learning
 q函数
 策略梯度
 policy gradient
@@ -349,7 +339,6 @@ GRPO
 group relative policy optimization
 Dr.GRPO
 dr grpo
-dr. grpo
 过程奖励模型
 prm
 process reward model
@@ -364,7 +353,6 @@ monte carlo tree
 cold start
 能启动
 R1-Zero
-r1 zero
 rl from zero
 aha moment
 顿悟
@@ -395,10 +383,8 @@ bc
 credit assignment
 AutoGLM
 UI-Tars
-ui tars
 uitrs
 DeepResearch
-deep research
 生成式代理
 generative agents
 generative agent
@@ -450,17 +436,13 @@ streaming
 duplex
 全双工
 realvideo
-
 学习率
 learning rate
-learningrate
 学习步长
 步长
 building rate
 学习率预热
 warmup
-warm up
-学习率预热
 余弦衰减
 cosine decay
 cos decay
@@ -469,53 +451,41 @@ cosine annealing
 WSD 学习率调度
 WSD
 warmup stable decay
-warm up stable decay
 WST
 批量大小
 batch size
-batchsize
 batch
 批大小
 by size
 byte size
-bytesize
 临界批量
 critical batch
 critical batch size
-临界批量
 AdamW
-adamw
-adam w
 item w
 Adam
-adam
 item
 Muon
-muon
 moon
 优化器
 optimizer
-优化器
 混合精度训练
 mixed precision
 混合精度
 BF16
-bf16
 bfloat16
 b f 幺六
 b f 一六
 FP16
-fp16
 f p 幺六
 f p 一六
 FP8
-fp8
 f p 八
 训练稳定性
 training stability
-训练稳定性
 炸网
+μP 参数化
 mu p
-mup
+μp
 maximal update parametrization
 超参数迁移
