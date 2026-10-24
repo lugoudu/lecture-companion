@@ -70,6 +70,19 @@
         "简洁空态不恢复装饰字",
         "保留不同窗口宽度的实际布局证据"
       ]
+    },
+    {
+      "id": "LC-005",
+      "title": "课堂伴侣原生预览六领域改进清扫",
+      "status": "in_progress",
+      "owner": "调查员-整体质量与缺陷（ZCode 会话）",
+      "acceptance": [
+        "六个调查领域各自的确证改进项落地，改动小而确定，不混入真实录音、密钥或云端调用",
+        "python3 scripts/dev.py check 全绿：Python 单测全量通过（真实 ASR 用例按约定跳过）、JS 语法、阅读桥接与隔离 demo 冒烟",
+        "python3 scripts/dev.py native-check 全绿；涉及原生编译的改动另过 python3 scripts/dev.py build",
+        "每项改动附 commit、测试证据与明确的未验证项，由协调者复核后合入 main"
+      ],
+      "branch": "task/lc-005-quality-sweep"
     }
   ]
 }
