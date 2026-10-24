@@ -47,8 +47,8 @@
     var s = esc(text);
     s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
     s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
-    // 时间戳 mm:ss → 可点击片段
-    s = s.replace(/(^|[\s（(])(\d{1,2}:\d{2})(?=[\s）)，。、]|$)/g,
+    // 时间戳 → 可点击片段；分钟允许 3 位（两节连堂超 99 分钟的课堂，fmt_elapsed 输出 100:05）。
+    s = s.replace(/(^|[\s（(])(\d{1,3}:\d{2})(?=[\s）)，。、]|$)/g,
       function (m, pre, t) { return pre + '<span class="ts" data-t="' + t + '">' + t + '</span>'; });
     return s;
   }

@@ -60,6 +60,10 @@ ASR_THREAD = None
 REFINEMENT_QUEUE = None
 JOBS = {}
 JOBS_LOCK = threading.Lock()
+# 报告段级断点续传缓存：目标（'report' 或 'report:'+归档名）-> {块索引: (指纹, 结果)}。
+# 同一目标并发生成已被运行中 job 复用串行化；失败重试沿用缓存，成功后清空。
+# 单键 get/set 在 GIL 下原子，工作线程各写各的索引键，无需额外锁。
+_REPORT_PIECE_CACHE = {}
 
 
 def data_root():
@@ -974,7 +978,9 @@ def request_archive_report(name, regenerate=False):
             try:
                 if not llm:
                     raise ValueError('请先在设置中配置 AI 助教，然后重试生成报告。')
-                markdown = reporting.generate(llm, snap, call=llm_post)
+                markdown = reporting.generate(llm, snap, call=llm_post,
+                                               cache=_REPORT_PIECE_CACHE.setdefault(key, {}))
+                _REPORT_PIECE_CACHE.pop(key, None)
                 report = dict(markdown=markdown, status='done',
                     generated_at=datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
                     model=llm.get('model', ''), error='')
@@ -1007,7 +1013,9 @@ def request_report(regenerate=False, file=None):
             try:
                 if not llm:
                     raise ValueError('请先在设置中配置 AI 助教，然后重试生成报告。')
-                markdown = reporting.generate(llm, snap, call=llm_post)
+                markdown = reporting.generate(llm, snap, call=llm_post,
+                                               cache=_REPORT_PIECE_CACHE.setdefault('report', {}))
+                _REPORT_PIECE_CACHE.pop('report', None)
                 report = dict(markdown=markdown, status='done',
                     generated_at=datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
                     model=llm.get('model', ''), error='')

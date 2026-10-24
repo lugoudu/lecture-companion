@@ -64,6 +64,17 @@ assert.equal(nodes.docMeta.textContent, '生成于 2026-10-25 10:00 · demo');
 assert.equal(nodes.doc.hidden, false);
 console.log('PASS: heading, table, timestamp span and meta render');
 
+// ---- 列表渲染（无序/有序）与 3 位分钟时间戳（两节连堂超 99 分钟的长课）
+lc.setReport({ status: 'done', markdown: '## 值得回看的位置\n- 00:12 稀疏特征的定义\n- 100:05 连堂后半段\n' });
+const listHtml = nodes.doc.innerHTML;
+assert.ok(listHtml.includes('<ul><li><span class="ts" data-t="00:12">00:12</span> 稀疏特征的定义</li>' +
+  '<li><span class="ts" data-t="100:05">100:05</span> 连堂后半段</li></ul>'), listHtml);
+lc.setReport({ status: 'done', markdown: '### 1. 长课知识点（100:05）\n讲解正文。\n\n1. 第一步\n2. 第二步' });
+const longHtml = nodes.doc.innerHTML;
+assert.ok(longHtml.includes('<h3>1. 长课知识点（<span class="ts" data-t="100:05">100:05</span>）</h3>'), longHtml);
+assert.ok(longHtml.includes('<ol><li>第一步</li><li>第二步</li></ol>'), longHtml);
+console.log('PASS: bullet/ordered lists render; 3-digit minute timestamps get spans');
+
 // ---- 时间戳点击 → jumpToTime 意图
 nodes.doc.listeners.click({ target: { closest: s => (s === '.ts' ? { dataset: { t: '00:12' } } : null) } });
 const jump = messages.at(-1);

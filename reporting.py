@@ -1,4 +1,5 @@
 """Full-source report generation: parallel maps and a lossless local reduction."""
+import hashlib
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -18,7 +19,13 @@ def source_chunks(snapshot, limit=5500):
         timestamp = note.get('t') or line_times.get(note.get('line_id')) or '未标时'
         rows.append((timestamp, '个人笔记', note.get('text', note.get('body', ''))))
     for review in snapshot.get('reviews', []):
-        rows.append((review.get('t', ''), '个人疑问', json.dumps(review, ensure_ascii=False)))
+        # 疑问只送关键字段：多轮问答 messages 不进报告源材料，否则一条带对话的
+        # 疑问可独占多个 limit 字符的块，调用次数随对话轮数线性膨胀。
+        slim = {k: review[k] for k in ('title', 'context', 'background', 'explanation')
+                if isinstance(review.get(k), str) and review[k].strip()}
+        if review.get('done') is not None:
+            slim['done'] = review['done']
+        rows.append((review.get('t', ''), '个人疑问', json.dumps(slim, ensure_ascii=False)))
     block, times = '', []
     for timestamp, kind, text in rows:
         prefix = '[%s] %s：' % (timestamp, kind)
@@ -57,13 +64,21 @@ def _ask(call, llm, messages):
         return call(llm, messages)
 
 
-def generate(llm, snapshot, call):
+def generate(llm, snapshot, call, cache=None):
     if not snapshot.get('lines'):
         raise ValueError('本节暂无转写，无法生成课后报告。')
     pieces = list(source_chunks(snapshot))
 
-    def map_piece(piece):
-        source, times = piece
+    def map_piece(item):
+        index, (source, times) = item
+        # 段级断点续传：cache 由调用方按报告目标持有，块索引 -> (内容指纹, 已验证结果)。
+        # 源材料变化后指纹不符自动失效。每个工作线程只读写自己的索引键，指纹在本地
+        # 计算后一次写入；单键 get/set 在 GIL 下原子，无需额外锁。
+        fingerprint = hashlib.sha1(source.encode('utf-8')).hexdigest()
+        if cache is not None:
+            hit = cache.get(index)
+            if isinstance(hit, tuple) and len(hit) == 2 and hit[0] == fingerprint:
+                return hit[1]
         last = None
         for attempt in range(REPORT_ATTEMPTS):
             messages = [{'role': 'system', 'content': PROMPT},
@@ -73,7 +88,10 @@ def generate(llm, snapshot, call):
             raw = _ask(call, llm, messages)
             raw = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw.strip())
             try:
-                return _validate(raw, times)
+                data = _validate(raw, times)
+                if cache is not None:
+                    cache[index] = (fingerprint, data)
+                return data
             except ValueError as exc:
                 last = exc
         raise ValueError('报告分段响应不完整或格式不正确，请重试。') from last
@@ -100,7 +118,9 @@ def generate(llm, snapshot, call):
             raise ValueError('分段格式不合格') from exc
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        mapped = list(pool.map(map_piece, pieces))  # Preserve source order despite parallel completion.
+        # Preserve source order despite parallel completion; indices stay stable
+        # for the piece cache even when completion order varies.
+        mapped = list(pool.map(map_piece, enumerate(pieces)))
     # Only the overview is synthesized again. Full topic bodies never pass through
     # a final token-limited compression, so a long lecture cannot lose its last chapters.
     overview_parts = [x['overview'] for x in mapped]

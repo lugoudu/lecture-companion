@@ -15,6 +15,7 @@ import time
 import traceback
 from collections import OrderedDict
 from http.server import ThreadingHTTPServer
+import re
 from urllib.parse import parse_qs, urlparse, unquote
 
 import companion
@@ -65,6 +66,40 @@ def options(argv=None):
     return args
 
 
+DEMO_REPLY = '演示回答：学习率决定每次参数更新的步幅。这是固定示例，不是模型生成结果。'
+
+
+def demo_llm_reply(llm, messages, *_args, **_kwargs):
+    """Deterministic demo stand-in for llm_post; never performs a cloud request.
+
+    Report map prompts (source rows carry "[t] 类型：" prefixes and the system
+    prompt asks for JSON only) receive a valid report JSON built from the
+    input's own timestamps; the overview reduction receives a fixed sentence;
+    every other prompt (ask/explain/smoke paths) keeps the fixed demo answer.
+    """
+    source, system = '', ''
+    for message in reversed(list(messages or [])):
+        if not isinstance(message, dict):
+            continue
+        content = str(message.get('content', ''))
+        if message.get('role') == 'system':
+            system = system or content
+        else:
+            source = source or content
+    stamps = re.findall(r'^\[([^\]]+)\]', source, re.M)
+    if stamps and '仅返回JSON' in system:
+        seen = list(dict.fromkeys(stamps))[:5]
+        return json.dumps({
+            'overview': '（演示）本段为固定演示数据，用于展示报告版式与时间戳跳转。',
+            'topics': [{'title': '（演示）主题 ' + t, 't': t,
+                        'body': '（演示）这是固定演示讲解，不是模型生成结果。'} for t in seen],
+            'terms': [{'term': '（演示）术语', 'definition': '固定演示数据，不是模型生成结果。'}]},
+            ensure_ascii=False)
+    if '课堂概览' in system:
+        return '（演示）本讲概览：这是固定演示内容，覆盖输入材料中出现的主要主题。'
+    return DEMO_REPLY
+
+
 class BackendRuntime:
     """Owns one lesson per process. HTTP remains usable after a lesson finishes."""
     def __init__(self, args, engine=companion):
@@ -89,7 +124,7 @@ class BackendRuntime:
         engine.LLM_ON['flag'] = bool(engine.LLM_HOLDER['llm']) and bool(self.cfg.get('llm_enabled', True))
         if args.demo:
             # Even a configured provider in a demo must never perform a cloud request.
-            engine.llm_post = lambda *_a, **_k: '演示回答：学习率决定每次参数更新的步幅。这是固定示例，不是模型生成结果。'
+            engine.llm_post = demo_llm_reply
             engine.LLM_HOLDER['llm'] = {'key': 'demo', 'base': 'demo', 'model': 'demo', 'provider': 'glm'}
             engine.LLM_ON['flag'] = False
         engine.STATE.update(source='demo' if args.demo else args.source,

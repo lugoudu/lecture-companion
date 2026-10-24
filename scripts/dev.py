@@ -35,7 +35,7 @@ def main():
         if not shutil.which('node'):
             parser.error('Node.js is required for reading bridge checks.')
         run([python, '-m', 'unittest', 'discover', '-s', 'tests', '-v'])
-        for source in ('static/app.js', 'static/reading/bridge.js'):
+        for source in ('static/app.js', 'static/reading/bridge.js', 'static/reading/report.js'):
             run(['node', '--check', source])
         run(['node', 'tests/test_reading_bridge.cjs'])
         run(['node', 'tests/test_report_render.cjs'])
