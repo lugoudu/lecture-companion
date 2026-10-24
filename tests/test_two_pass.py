@@ -1,14 +1,44 @@
 import importlib.util
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+import asr_two_pass
 from asr_two_pass import RefinementQueue, TwoPassASR
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def build_two_pass(tmp, refiner):
+    """伪造三个模型文件与 sherpa_onnx，构造走完初始化的 TwoPassASR。"""
+    root = Path(tmp) / 'models'
+    for relative in ('sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'vad/silero_vad.onnx'):
+        p = root / relative
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b'fake')
+    sherpa = Mock()
+    with patch.dict(sys.modules, {'sherpa_onnx': sherpa}), \
+            patch.object(asr_two_pass, 'Refiner', refiner):
+        return TwoPassASR({'asr_models_dir': str(root)})
+
+
+def fake_engine():
+    engine = Mock()
+    engine.STOP = {'flag': False}
+    engine.PAUSE = {'flag': False}
+    engine.RECORDER.samples_seen = 0
+    return engine
+
+
+def engine_update(engine, key):
+    for call in engine.STATE.update.call_args_list:
+        if key in call.kwargs:
+            return call.kwargs[key]
+    return None
 
 
 class TwoPassTests(unittest.TestCase):
@@ -95,3 +125,34 @@ class TwoPassTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(FileNotFoundError):
                 TwoPassASR({'asr_models_dir': tmp})
+
+    def test_refiner_init_failure_degrades_to_sense_voice_only(self):
+        broken = Mock(side_effect=RuntimeError('第二遍识别环境不可用'))
+        with tempfile.TemporaryDirectory() as tmp:
+            hotwords = Path(tmp) / 'hotwords.txt'
+            hotwords.write_text('测试热词\n', encoding='utf-8')
+            with patch.object(asr_two_pass, 'HOTWORDS_FILE', hotwords):
+                runner = build_two_pass(tmp, broken)   # 不再抛 RuntimeError 整体回退
+        self.assertIsNone(runner.refiner)
+        self.assertIn('SenseVoice 即时转写', runner.warning)
+        self.assertIn('第二遍识别环境不可用', runner.warning)
+        engine = fake_engine()
+        runner.run([], engine)
+        self.assertEqual(engine_update(engine, 'engine'), 'SenseVoice 即时转写')
+        note = engine_update(engine, 'note') or ''
+        self.assertIn('第二遍识别环境不可用', note)
+        self.assertIn('两遍模式未加载热词文件', note)
+
+    def test_refiner_init_success_keeps_two_pass_label_and_hotwords_hint(self):
+        ok = Mock()
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(asr_two_pass, 'HOTWORDS_FILE', Path(tmp) / 'absent.txt'):
+                runner = build_two_pass(tmp, ok)
+        self.assertIsNotNone(runner.refiner)
+        self.assertEqual(runner.warning, '')
+        engine = fake_engine()
+        runner.run([], engine)
+        self.assertEqual(engine_update(engine, 'engine'), 'SenseVoice 即时转写＋Qwen3-ASR 句末校正')
+        note = engine_update(engine, 'note') or ''
+        self.assertNotIn('两遍模式未加载热词文件', note)
+        self.assertNotIn('增强识别暂不可用', note)

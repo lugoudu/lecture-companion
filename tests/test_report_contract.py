@@ -122,7 +122,7 @@ class ReportContractTests(unittest.TestCase):
                 entered = {k: threading.Event() for k in ('live', 'archive')}
                 release = {k: threading.Event() for k in entered}
                 jobs = {}
-                def generate(llm, snap, call):
+                def generate(llm, snap, call, cache=None):
                     target = 'archive' if snap['session_id'] == path.stem else 'live'
                     entered[target].set()
                     if not release[target].wait(5):

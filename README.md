@@ -11,6 +11,7 @@ python3 scripts/dev.py status        # 代码、worktree、任务状态
 python3 scripts/dev.py check         # Python + JS + demo 后端验证
 python3 scripts/dev.py native-check  # Swift / WebKit 桥接集成
 python3 scripts/dev.py build         # 编译预览版，不覆盖已安装 App
+python3 scripts/gen_hotwords.py      # 改 glossary.json 后同步 hotwords.txt（--check 仅报告漂移）
 ```
 
 构建产物：`native/.build/课堂伴侣 Native Preview.app`。

@@ -25,7 +25,7 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.request
+import traceback
 import wave
 import uuid
 from urllib.parse import urlparse, parse_qs
@@ -60,6 +60,10 @@ ASR_THREAD = None
 REFINEMENT_QUEUE = None
 JOBS = {}
 JOBS_LOCK = threading.Lock()
+# 报告段级断点续传缓存：目标（'report' 或 'report:'+归档名）-> {块索引: (指纹, 结果)}。
+# 同一目标并发生成已被运行中 job 复用串行化；失败重试沿用缓存，成功后清空。
+# 单键 get/set 在 GIL 下原子，工作线程各写各的索引键，无需额外锁。
+_REPORT_PIECE_CACHE = {}
 
 
 def data_root():
@@ -309,9 +313,6 @@ def add_card(term, cat, ex, why, src, context="", line_id=None):
     persist_session()
 
 
-PREV_TAIL = {"text": ""}                 # 上一句尾窗，用于跨句匹配被停顿切断的术语
-
-
 def next_line_id():
     return 1 + max([0] + [l['id'] for l in STATE.d['lines']] + [x['id'] for x in STATE.d.get('removed_lines', [])])
 
@@ -354,11 +355,11 @@ def commit_text(text, line_id=None, provisional=False, audio=None):
         return line_id
     push_pending(text, line_id)
     # 跨句窗口：老师停顿可能把一个术语切成两句（如「…防奖励」+「作弊」），
-    # 拿上一句尾巴拼上本句再匹配；冷却机制保证不会因此重复出卡
+    # 实现方式是就地扫描行列表取上一行（id 更小的最近一行）的末尾 50 字，
+    # 拼上本句再做词典匹配；冷却机制保证不会因此重复出卡
     with STATE.lock:
         previous = next((l["text"][-50:] for l in reversed(STATE.d["lines"]) if l["id"] < line_id), "")
     window = (previous + " " + text).strip()
-    PREV_TAIL["text"] = text[-50:]
     joined = re.sub(r"[\s\-–]+", "", window.lower())
     # 折叠英文小写串内的相邻重复块（如 grpo grpo → grpo），否则词边界匹配会失败
     joined = re.sub(r"[a-z0-9]{4,}",
@@ -977,7 +978,9 @@ def request_archive_report(name, regenerate=False):
             try:
                 if not llm:
                     raise ValueError('请先在设置中配置 AI 助教，然后重试生成报告。')
-                markdown = reporting.generate(llm, snap, call=llm_post)
+                markdown = reporting.generate(llm, snap, call=llm_post,
+                                               cache=_REPORT_PIECE_CACHE.setdefault(key, {}))
+                _REPORT_PIECE_CACHE.pop(key, None)
                 report = dict(markdown=markdown, status='done',
                     generated_at=datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
                     model=llm.get('model', ''), error='')
@@ -1010,7 +1013,9 @@ def request_report(regenerate=False, file=None):
             try:
                 if not llm:
                     raise ValueError('请先在设置中配置 AI 助教，然后重试生成报告。')
-                markdown = reporting.generate(llm, snap, call=llm_post)
+                markdown = reporting.generate(llm, snap, call=llm_post,
+                                               cache=_REPORT_PIECE_CACHE.setdefault('report', {}))
+                _REPORT_PIECE_CACHE.pop('report', None)
                 report = dict(markdown=markdown, status='done',
                     generated_at=datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
                     model=llm.get('model', ''), error='')
@@ -1069,15 +1074,39 @@ def finish_session(asr_timeout=None, summarize=True):
 
 def session_list():
     rows = []
+    rec_dir = data_root() / 'recordings'
     for p in sorted((data_root() / 'sessions').glob('*.json'), reverse=True)[:100]:
         try:
             d = json.loads(p.read_text(encoding='utf-8'))
-            rows.append({'file': p.stem, 'started_at': d.get('started_at', p.stem),
-                         'lines': len(d['lines']), 'reviews': len(d.get('reviews', [])),
-                         'session_id': d['session_id']})
+            row = {'file': p.stem, 'started_at': d.get('started_at', p.stem),
+                   'lines': len(d['lines']), 'reviews': len(d.get('reviews', [])),
+                   'cards': len(d.get('cards', [])),
+                   'report': (d.get('report') or {}).get('status', 'idle'),
+                   'session_id': d['session_id']}
+            row.update(_recording_usage(rec_dir, p.stem))
+            rows.append(row)
         except (OSError, ValueError, KeyError):
             continue
     return rows
+
+
+def _recording_usage(rec_dir, ts):
+    """按会话时间戳前缀统计该课录音文件的数量与字节数（只读 st_size）。"""
+    if not re.fullmatch(r'[0-9-]+', ts or ''):
+        return {}
+    try:
+        directory = rec_dir.resolve()
+        candidates = [rec_dir / ('lecture-' + ts + '.wav')] + sorted(rec_dir.glob('lecture-' + ts + '-part*.wav'))
+        files = [p for p in candidates if p.is_file() and p.resolve().parent == directory]
+    except OSError:
+        return {'recordings_count': 0, 'recordings_bytes': 0}
+    total = 0
+    for p in files:
+        try:
+            total += p.stat().st_size
+        except OSError:
+            pass
+    return {'recordings_count': len(files), 'recordings_bytes': total}
 
 
 def load_session(name):
@@ -1090,6 +1119,148 @@ def load_session(name):
     snap = json.loads(p.read_text(encoding='utf-8'))
     snap.setdefault('session_ts', name)
     return enrich(data_root(), snap, name)
+
+
+def _t_seconds(value):
+    """'MM:SS'（分钟可超 99）→ 秒；非法值返回 None。"""
+    try:
+        minutes, seconds = str(value).split(':')
+        return int(minutes) * 60 + float(seconds)
+    except (ValueError, AttributeError):
+        return None
+
+
+def _t_format(seconds):
+    seconds = max(0, int(round(seconds)))
+    return '%02d:%02d' % (seconds // 60, seconds % 60)
+
+
+def _session_duration_seconds(snap):
+    """该节课的相对时长：优先 elapsed，兜底取最长行时间戳。"""
+    candidates = [_t_seconds(snap.get('elapsed'))]
+    candidates += [_t_seconds(line.get('t')) for line in snap.get('lines', [])]
+    return max([value for value in candidates if value is not None], default=0.0)
+
+
+def merge_sessions(files):
+    """把多节历史课堂合并为一个全新会话文件；所有源文件保持原样。
+
+    - 源按 started_at 升序拼接（分钟分辨率下再按文件名决胜，顺序稳定）；
+    - lines 全局重编号 1..N，每行带 source（来源文件 stem），行内 audio span
+      附 source_session，供录音回放按来源课堂定位原录音；
+    - t 时间戳按源会话顺序做累计偏移（后续课堂加上前面课堂的总时长）；
+    - cards 按归一化术语去重合并 occurrences 并重编 id 1..M；
+      notes/reviews 的 line_id 按映射表重定向，无法映射的置空；
+    - 丢弃 removed_lines（陈旧行号，归档链路不消费）；report 置 idle。
+    """
+    if (not isinstance(files, list) or len(files) < 2 or len(set(files)) != len(files)
+            or not all(isinstance(name, str) and re.fullmatch(r'[0-9-]+', name) for name in files)):
+        raise ValueError('请提供至少两个互不相同的合法课堂记录。')
+    folder = data_root() / 'sessions'
+    with PERSIST_LOCK:
+        sources = []
+        for name in files:
+            path = folder / (name + '.json')
+            if not path.is_file():
+                raise FileNotFoundError('课堂记录不存在。')
+            sources.append((name, json.loads(path.read_text(encoding='utf-8'))))
+        sources.sort(key=lambda item: (item[1].get('started_at') or item[0], item[0]))
+
+        offsets, id_maps = {}, {}
+        running = 0.0
+        for name, snap in sources:
+            offsets[name] = running
+            id_maps[name] = {}
+            running += _session_duration_seconds(snap)
+
+        lines, reviews, notes = [], [], []
+        next_id = 1
+        for name, snap in sources:
+            offset = offsets[name]
+            id_map = id_maps[name]
+            for line in snap.get('lines', []):
+                item = copy.deepcopy(line)
+                seconds = _t_seconds(item.get('t'))
+                if seconds is not None:
+                    item['t'] = _t_format(seconds + offset)
+                item['id'] = next_id
+                item['source'] = name
+                for span in item.get('audio', []):
+                    span.pop('url', None)
+                    span['source_session'] = name
+                id_map[line.get('id')] = (next_id, item['t'])
+                lines.append(item)
+                next_id += 1
+
+        cards, by_term = [], {}
+        for name, snap in sources:
+            offset = offsets[name]
+            id_map = id_maps[name]
+            for card in snap.get('cards', []):
+                key = re.sub(r"\s-+", "", str(card.get('term', '')).lower())
+                target = by_term.get(key)
+                if target is None:
+                    target = copy.deepcopy(card)
+                    target['occurrences'] = []
+                    cards.append(target)
+                    by_term[key] = target
+                    anchor = id_map.get(card.get('line_id'))
+                    target['line_id'] = anchor[0] if anchor else None
+                    stamped = anchor[1] if anchor else _t_format(
+                        offset + (_t_seconds(card.get('t')) or 0.0))
+                    target['t'] = stamped
+                    target['created_at'] = _t_format(
+                        offset + (_t_seconds(card.get('created_at')) or 0.0))
+                for ref in card.get('occurrences', []):
+                    mapped = id_map.get(ref.get('line_id'))
+                    if not mapped:
+                        continue
+                    new_ref = {'line_id': mapped[0], 't': mapped[1]}
+                    if new_ref not in target['occurrences']:
+                        target['occurrences'].append(new_ref)
+        for index, card in enumerate(cards, 1):
+            card['id'] = index
+
+        for name, snap in sources:
+            offset = offsets[name]
+            id_map = id_maps[name]
+            for review in snap.get('reviews', []):
+                item = copy.deepcopy(review)
+                anchor = id_map.get(item.get('line_id'))
+                item['line_id'] = anchor[0] if anchor else None
+                seconds = _t_seconds(item.get('t'))
+                if seconds is not None:
+                    item['t'] = _t_format(seconds + offset)
+                reviews.append(item)
+            for note in snap.get('notes', []):
+                item = copy.deepcopy(note)
+                anchor = id_map.get(item.get('line_id'))
+                item['line_id'] = anchor[0] if anchor else None
+                notes.append(item)
+
+        folder.mkdir(exist_ok=True)
+        base = datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+        stem, attempt = base, 0
+        while (folder / (stem + '.json')).exists():
+            attempt += 1
+            stem = '%s-%d' % (base, attempt)
+        merged = {'status': 'stopped', 'engine': '', 'source': 'merge', 'llm': '',
+                  'started': True, 'started_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                  'elapsed': _t_format(running), 'partial': '',
+                  'lines': lines, 'cards': cards, 'note': '', 'summary': '',
+                  'in_rms': 0.0, 'in_peak': 0.0,
+                  'save_on': False, 'llm_on': False, 'save_file': '',
+                  'session_id': uuid.uuid4().hex, 'session_ts': stem,
+                  'reviews': reviews, 'notes': notes, 'removed_lines': [],
+                  'revision': 0, 'ai_status': '未开启',
+                  'report': reporting.empty_report(), 'report_history': [],
+                  'summary_status': 'idle', 'summary_error': '', 'note_file': '',
+                  'merged_from': [name for name, _ in sources]}
+        path = folder / (stem + '.json')
+        temp = path.with_suffix('.tmp')
+        temp.write_text(json.dumps(merged, ensure_ascii=False), encoding='utf-8')
+        temp.replace(path)
+        return {'file': stem}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1167,6 +1338,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError) as exc:
             self.json({'ok': False, 'error': str(exc)[:200]}, 400)
         except Exception:
+            traceback.print_exc(file=sys.stderr)
             self.json({'ok': False, 'error': '操作失败，请检查磁盘空间和应用日志。'}, 500)
 
     def action(self, path, body):

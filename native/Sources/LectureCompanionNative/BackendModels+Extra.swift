@@ -43,14 +43,53 @@ struct SessionRow: Decodable, Identifiable, Hashable, Sendable {
     var startedAt: String = ""
     var lines: Int = 0
     var reviews: Int = 0
+    /// 术语卡数量与报告状态：合并前的选择判断依赖它们。
+    /// 旧后端不返回时按默认值解码，绝不让整个历史列表解码失败。
+    var cards: Int = 0
+    var report: String = "idle"
     var sessionId: String = ""
+    /// 该课录音文件数与字节数。旧后端不返回这两个 key，
+    /// 必须 Optional 让合成解码走 decodeIfPresent，否则整个列表会解码失败。
+    var recordingsCount: Int?
+    var recordingsBytes: Int?
 
     var id: String { file }
 
     enum CodingKeys: String, CodingKey {
-        case file, lines, reviews
+        case file, lines, reviews, cards, report
         case startedAt = "started_at"
         case sessionId = "session_id"
+        case recordingsCount = "recordings_count"
+        case recordingsBytes = "recordings_bytes"
+    }
+
+    init(file: String, startedAt: String = "", lines: Int = 0, reviews: Int = 0,
+         cards: Int = 0, report: String = "idle", sessionId: String = "",
+         recordingsCount: Int? = nil, recordingsBytes: Int? = nil) {
+        self.file = file
+        self.startedAt = startedAt
+        self.lines = lines
+        self.reviews = reviews
+        self.cards = cards
+        self.report = report
+        self.sessionId = sessionId
+        self.recordingsCount = recordingsCount
+        self.recordingsBytes = recordingsBytes
+    }
+
+    /// 照 ReportPayload 的兼容先例：所有非关键 key 缺失时取默认值，
+    /// 只有 file 仍是必需字段。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        file = try c.decode(String.self, forKey: .file)
+        startedAt = try c.decodeIfPresent(String.self, forKey: .startedAt) ?? ""
+        lines = try c.decodeIfPresent(Int.self, forKey: .lines) ?? 0
+        reviews = try c.decodeIfPresent(Int.self, forKey: .reviews) ?? 0
+        cards = try c.decodeIfPresent(Int.self, forKey: .cards) ?? 0
+        report = try c.decodeIfPresent(String.self, forKey: .report) ?? "idle"
+        sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId) ?? ""
+        recordingsCount = try c.decodeIfPresent(Int.self, forKey: .recordingsCount)
+        recordingsBytes = try c.decodeIfPresent(Int.self, forKey: .recordingsBytes)
     }
 }
 
@@ -77,6 +116,26 @@ struct SessionResponse: Decodable, Sendable {
 
 struct SessionsResponse: Decodable, Sendable {
     var sessions: [SessionRow]
+    /// 全部在档课堂录音的字节合计；旧后端缺失该 key 时为 nil。
+    var totalBytes: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case sessions
+        case totalBytes = "total_bytes"
+    }
+}
+
+/// sessions() 的传链载体：行数据 + 顶层总占用一起交给 AppModel。
+struct SessionsListing: Sendable {
+    var rows: [SessionRow]
+    var totalBytes: Int?
+}
+
+/// 字节数 → “40 MB / 1.2 GB” 这类文件占用文案（countStyle=.file）。
+enum DiskUsageFormat {
+    static func text(_ bytes: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
 }
 
 // MARK: - 追问

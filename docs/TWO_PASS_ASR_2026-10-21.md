@@ -8,7 +8,7 @@
 - 第一遍每约 1.2 音频秒更新正在识别的文字；自然停顿形成暂定行，第二遍改写该行的正文，保留行 ID 和时间戳。
 - 现有增量 API 增加 updated_lines；Swift 合并、原生阅读页和旧网页均支持同 ID 改写，不再把修订误当重复数据忽略。
 - 修订前的原文保存在课堂 JSON 的 first_pass_text 字段；词典匹配和 AI 学习输入在该行定稿后执行，复习项的原句同步更新。
-- 最多缓存两个待校正音频段；第二遍繁忙、超时、崩溃或返回空文本时保留首遍。模型初始化失败则回到原有 Zipformer/Paraformer 路径。
+- 最多缓存两个待校正音频段；第二遍繁忙、超时、崩溃或返回空文本时保留首遍。SenseVoice/VAD 模型缺失则回到原有 Zipformer/Paraformer 路径（2026-10-25 更新：仅 Qwen 二遍环境缺失或损坏时，改为降级为 SenseVoice 单遍继续，不再整体回退流式引擎，原因写入启动提示）。
 - 暂停时提交当前音频段，恢复后重置 VAD 时间线；结束和退出等待已提交修订收尾，随后清理子进程及临时音频。
 
 ## 为什么接入
@@ -35,7 +35,13 @@
 - `~/Library/Application Support/录音工坊/models/qwen3-asr-mlx-8bit`
 - Qwen 的 Python 环境：`~/ZCodeProject/ZCode Test/recording-studio/.venv-mlx/bin/python3`
 
-没有下载模型或修改录音工坊。Qwen 子进程设置离线环境变量。需要换机器时，可配置 asr_models_dir 和 asr_refine_python；仅回退识别模式时，将 asr_mode 改为 streaming 并重启课堂伴侣。模块缺失或模型不可用时，初始化会自动回退原有流式引擎。
+没有下载模型或修改录音工坊。Qwen 子进程设置离线环境变量。需要换机器时，可配置 asr_models_dir 和 asr_refine_python；仅回退识别模式时，将 asr_mode 改为 streaming 并重启课堂伴侣。SenseVoice/VAD 模型缺失或不可用时，初始化会自动回退原有流式引擎；仅 Qwen 二遍环境缺失时降级为 SenseVoice 单遍（2026-10-25 更新）。
+
+## 已知限制：热词仅作用于流式引擎（2026-10-25 增补）
+
+`hotwords.txt` 只在 `asr_mode=streaming`（或两遍法初始化失败回退流式）时由 `companion.make_recognizer` 加载做热词偏置；两遍法的 SenseVoice 离线识别与 Qwen 二遍改写均不读取热词文件。也就是说 `asr_mode=two_pass` 下热词完全不参与识别。
+
+透明化处理：当项目根目录存在 `hotwords.txt` 且运行两遍模式时，启动提示（STATE.note）会追加「两遍模式未加载热词文件（热词仅作用于流式引擎）」。改词典后请运行 `python3 scripts/gen_hotwords.py` 保持 `hotwords.txt` 与 `glossary.json` 同步（该文件只对流式路径有意义）。
 
 ## 安装前验证记录
 

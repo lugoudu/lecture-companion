@@ -13,13 +13,18 @@ def duration(path):
         return 0
 
 
-def available(root, snap):
-    ts = snap.get('session_ts', '')
-    if not re.fullmatch(r'[0-9-]+', ts): return []
+def _source_paths(root, session):
+    """某个来源会话 stem 对应的录音文件（含分段），沿用目录安全检查。"""
+    if not re.fullmatch(r'[0-9-]+', session or ''):
+        return []
     directory = (Path(root)/'recordings').resolve()
-    candidates = [directory / ('lecture-'+ts+'.wav')] + sorted(directory.glob('lecture-'+ts+'-part*.wav'))
+    candidates = [directory / ('lecture-'+session+'.wav')] + sorted(directory.glob('lecture-'+session+'-part*.wav'))
     return [p for p in candidates
             if p.is_file() and p.resolve().parent == directory]
+
+
+def available(root, snap):
+    return _source_paths(root, snap.get('session_ts', ''))
 
 
 def enrich(root, snap, archive=None):
@@ -40,7 +45,10 @@ def enrich(root, snap, archive=None):
                 previous_end = end
             except (ValueError, KeyError): pass
         for span in line.get('audio', []):
-            if span.get('file') not in {p.name for p in paths}: continue
+            # 合并课堂的行来自多个源会话：span 的来源以服务端快照里的
+            # source_session 为准（而非请求参数），逐 span 定位各自的原录音。
+            span_paths = _source_paths(root, span.get('source_session')) if span.get('source_session') else paths
+            if span.get('file') not in {p.name for p in span_paths}: continue
             query = {'recording': span['file']}
             if archive: query['file'] = archive
             span['url'] = '/api/v1/audio?' + urlencode(query)
@@ -53,7 +61,14 @@ def enrich(root, snap, archive=None):
 
 
 def serve(handler, root, snap, name):
-    path = next((p for p in available(root, snap) if p.name == name), None)
+    # 候选来源 = 本会话时间戳 + 快照内各 span 标注的来源会话（服务端事实）。
+    sessions = {snap.get('session_ts', '')}
+    for line in snap.get('lines', []):
+        for span in line.get('audio', []):
+            if span.get('source_session'):
+                sessions.add(span['source_session'])
+    candidates = [p for session in sorted(sessions) for p in _source_paths(root, session)]
+    path = next((p for p in candidates if p.name == name), None)
     if path is None:
         handler.json({'ok': False, 'error': {'code': 'audio_not_found', 'message': '此课堂没有对应的录音文件。'}}, 404)
         return

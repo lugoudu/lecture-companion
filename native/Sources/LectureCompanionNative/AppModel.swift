@@ -70,6 +70,8 @@ final class AppModel {
 
     var section: Section = .live
     private(set) var sessions: [SessionRow] = []
+    /// 全部在档课堂录音的字节合计；旧后端不返回时为 nil。
+    private(set) var sessionsTotalBytes: Int?
     private(set) var loadingSessions = false
     private(set) var archive: SessionDetail?
     private(set) var archiveFile: String?
@@ -564,10 +566,15 @@ final class AppModel {
         saveTitles()
     }
 
-    func deleteSession(_ row: SessionRow) {
+    /// 删除一节历史课堂。默认只删课堂记录 JSON（与既有行为一致）；
+    /// media 为 true 时追加删除 recordings/ 下 lecture-<ts>* 录音家族。
+    func deleteSession(_ row: SessionRow, media: Bool = false) {
         guard let dir = dataDir?.appending(path: "sessions") else { return }
         // 二次确认后彻底删除，不进废纸篓
         try? FileManager.default.removeItem(at: dir.appending(path: row.file + ".json"))
+        if media {
+            Self.removeRecordingFamily(ts: row.file, dataDir: dataDir)
+        }
         archiveCache.removeValue(forKey: row.file)
         sessionTitles.removeValue(forKey: row.file)
         saveTitles()
@@ -576,16 +583,65 @@ final class AppModel {
         loadSessions()
     }
 
+    /// 删除 recordings/ 下 lecture-<ts>* 开头的录音文件（含分段）。
+    /// ts 只允许数字与连字符（与后端 sessions 文件名规则一致），逐文件存在性检查；
+    /// 返回删除的文件数。静态方法便于探针用临时目录验证。
+    @discardableResult
+    nonisolated static func removeRecordingFamily(ts: String, dataDir: URL?) -> Int {
+        let allowed = CharacterSet(charactersIn: "0123456789-")
+        guard !ts.isEmpty, ts.unicodeScalars.allSatisfy({ allowed.contains($0) }),
+              let dir = dataDir?.appending(path: "recordings") else { return 0 }
+        let manager = FileManager.default
+        guard let names = try? manager.contentsOfDirectory(atPath: dir.path) else { return 0 }
+        let prefix = "lecture-" + ts
+        var removed = 0
+        for name in names where name.hasPrefix(prefix) {
+            let target = dir.appending(path: name)
+            if manager.fileExists(atPath: target.path) {
+                try? manager.removeItem(at: target)
+                removed += 1
+            }
+        }
+        return removed
+    }
+
     func loadSessions() {
         guard let client, !loadingSessions else { return }
         loadingSessions = true
         Task { @MainActor in
             defer { loadingSessions = false }
             do {
-                sessions = try await client.sessions()
+                let listing = try await client.sessions()
+                sessions = listing.rows
+                sessionsTotalBytes = listing.totalBytes
                 loadTitles()
             }
             catch { lastError = error.localizedDescription }
+        }
+    }
+
+    /// 把多节历史课堂合并为一节全新课堂：后端生成新会话文件、源课堂不动。
+    /// 成功后刷新列表并直接打开新会话的归档阅读。
+    func mergeSessions(_ files: [String]) {
+        guard let client, !busy else { return }
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                let merged = try await client.mergeSessions(files)
+                let listing = try await client.sessions()
+                sessions = listing.rows
+                sessionsTotalBytes = listing.totalBytes
+                loadTitles()
+                if let row = sessions.first(where: { $0.file == merged.file }) {
+                    archiveCache.removeValue(forKey: merged.file)
+                    openArchive(row)
+                } else {
+                    lastError = "合并已完成，但在历史列表中找不到新课堂。"
+                }
+            } catch {
+                lastError = error.localizedDescription
+            }
         }
     }
 

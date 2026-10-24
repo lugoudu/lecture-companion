@@ -2,6 +2,8 @@
 
 Qwen runs in an isolated, already-installed MLX environment. It never downloads weights.
 Failure of the refinement worker preserves first-pass text and does not stop capture.
+A missing or broken Qwen environment at startup degrades to SenseVoice-only instead of
+falling back to the streaming engine; only missing SenseVoice/VAD models abort init.
 """
 import json
 import os
@@ -13,6 +15,9 @@ import sys
 import tempfile
 import threading
 import time
+
+# 热词文件只喂流式引擎（companion.make_recognizer）；两遍模式不加载它。
+HOTWORDS_FILE = Path(__file__).resolve().parent / 'hotwords.txt'
 
 
 class Refiner:
@@ -159,11 +164,16 @@ class TwoPassASR:
         self.vad = sherpa_onnx.VoiceActivityDetector(vad_cfg, buffer_size_in_seconds=60)
         self.refiner = None
         self.warning = ''
+        self.hotwords_note = ('两遍模式未加载热词文件（热词仅作用于流式引擎）。'
+                              if HOTWORDS_FILE.is_file() else '')
         python = Path(cfg.get('asr_refine_python') or Path.home() / 'ZCodeProject/ZCode Test/recording-studio/.venv-mlx/bin/python3')
         try:
             self.refiner = Refiner(python, root / 'qwen3-asr-mlx-8bit')
         except Exception as exc:
-            raise RuntimeError('第二遍识别环境不可用') from exc
+            # 二遍环境缺失/损坏时保住完好的 SenseVoice 首遍：降级为单遍继续，
+            # 不再抛错整体回退流式引擎；原因经 self.warning 由 run() 写入 STATE.note。
+            self.refiner = None
+            self.warning = '增强识别暂不可用，已保留 SenseVoice 即时转写（单遍）：%s' % str(exc)[:80]
 
     def recognize(self, samples):
         stream = self.sense.create_stream()
@@ -176,8 +186,9 @@ class TwoPassASR:
         warning = lambda text: engine.STATE.update(note=text)
         refiner = RefinementQueue(self.refiner, engine.commit_text, warning, engine.can_refine)
         engine.REFINEMENT_QUEUE = refiner
+        note = '；'.join(part for part in (self.warning, self.hotwords_note) if part)
         engine.STATE.update(engine='SenseVoice 即时转写＋Qwen3-ASR 句末校正' if self.refiner else 'SenseVoice 即时转写',
-                            status='running', note=self.warning)
+                            status='running', note=note)
         vad = self.vad
         pending = np.empty(0, dtype=np.float32)
         history = np.empty(0, dtype=np.float32)

@@ -1,6 +1,8 @@
 import concurrent.futures
+import contextlib
 import importlib.util
 import http.client
+import io
 import json
 from pathlib import Path
 import signal
@@ -301,6 +303,18 @@ class NativeBackendTests(unittest.TestCase):
         _, shutdown = self.request('/api/v1/shutdown', {'summarize': False})
         self.assertEqual(self.job(shutdown['job_id'])['status'], 'done')
 
+    def test_internal_error_logs_traceback_and_returns_500(self):
+        err = io.StringIO()
+        with patch.object(self.runtime, 'dispatch', side_effect=RuntimeError('backend boom')), \
+                contextlib.redirect_stderr(err):
+            code, body = self.request('/api/v1/start', {})
+        self.assertEqual(code, 500)
+        self.assertEqual(body['error']['code'], 'internal_error')
+        self.assertIn('操作失败，请检查后端日志', body['error']['message'])
+        # “请检查后端日志”必须真的有日志可查：stderr 应收录完整异常栈。
+        self.assertIn('Traceback', err.getvalue())
+        self.assertIn('RuntimeError: backend boom', err.getvalue())
+
     def reading_fixture(self):
         self.c.STATIC = self.root / 'static'
         root = self.c.STATIC / 'reading'
@@ -368,6 +382,228 @@ class NativeBackendTests(unittest.TestCase):
         (self.c.STATIC/'reading').rename(self.c.STATIC/'original-reading')
         (self.c.STATIC/'reading').symlink_to(outside, target_is_directory=True)
         self.assertEqual(self.request('/reading/secret.txt')[0], 404)
+
+    def test_sessions_report_recording_disk_usage(self):
+        sessions = self.root / 'sessions'
+        recordings = self.root / 'recordings'
+        sessions.mkdir(parents=True)
+        recordings.mkdir()
+        plan = {'20261021-193609-987133': [4000, 1000], '20261021-195755-416285': [5000]}
+        for ts, sizes in plan.items():
+            (sessions / (ts + '.json')).write_text(json.dumps(
+                {'started_at': ts, 'lines': [], 'reviews': [], 'session_id': 'sid-' + ts}),
+                encoding='utf-8')
+            for index, size in enumerate(sizes, 1):
+                (recordings / ('lecture-%s-part%03d.wav' % (ts, index))).write_bytes(b'0' * size)
+        # 一节没有任何录音文件的课：字段应为 0 而不是缺失。
+        (sessions / '20261022-080000-000000.json').write_text(json.dumps(
+            {'started_at': 'x', 'lines': [], 'reviews': [], 'session_id': 'sid-empty'}),
+            encoding='utf-8')
+        # 孤儿录音（无 session JSON）不计入任何行，也不计入 total_bytes。
+        (recordings / 'lecture-20261015-100038.wav').write_bytes(b'0' * 1234)
+        _, response = self.request('/api/v1/sessions')
+        rows = {row['file']: row for row in response['sessions']}
+        self.assertEqual(rows['20261021-193609-987133']['recordings_count'], 2)
+        self.assertEqual(rows['20261021-193609-987133']['recordings_bytes'], 5000)
+        self.assertEqual(rows['20261021-195755-416285']['recordings_count'], 1)
+        self.assertEqual(rows['20261021-195755-416285']['recordings_bytes'], 5000)
+        self.assertEqual(rows['20261022-080000-000000']['recordings_count'], 0)
+        self.assertEqual(rows['20261022-080000-000000']['recordings_bytes'], 0)
+        self.assertEqual(response['total_bytes'], 10000)
+        # 旧网页端点直接消费 session_list() 的数组，行内新增字段不得破坏它。
+        _, legacy = self.request('/sessions')
+        self.assertIsInstance(legacy, list)
+        self.assertEqual(len(legacy), 3)
+        self.assertTrue(all('recordings_bytes' in row for row in legacy))
+
+    def write_session_fixture(self, ts, started_at, elapsed, lines, cards=None,
+                              reviews=None, notes=None, report=None):
+        sessions = self.root / 'sessions'
+        sessions.mkdir(parents=True, exist_ok=True)
+        data = {'status': 'stopped', 'started_at': started_at, 'elapsed': elapsed,
+                'lines': lines, 'cards': cards or [], 'reviews': reviews or [],
+                'notes': notes or [], 'removed_lines': [{'id': 99, 'revision': 1}],
+                'session_id': 'sid-' + ts, 'session_ts': ts,
+                'report': report if report is not None else
+                          {'markdown': '', 'status': 'idle', 'generated_at': '', 'model': '', 'error': ''}}
+        (sessions / (ts + '.json')).write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+        return data
+
+    def test_sessions_list_reports_cards_and_report_status(self):
+        self.write_session_fixture('20261021-193609-987133', '2026-10-21 19:36', '10:00',
+            [{'id': 1, 't': '00:10', 'text': '讲学习率'}],
+            cards=[{'id': 1, 'term': '学习率', 'cat': '基础', 'ex': '', 'why': '', 'src': 'glossary',
+                    't': '00:10', 'created_at': '00:10', 'line_id': 1, 'occurrences': [], 'context': ''}],
+            report={'markdown': 'done', 'status': 'done', 'generated_at': 'x', 'model': 'm', 'error': ''})
+        self.write_session_fixture('20261022-080000-000000', '2026-10-22 08:00', '01:00',
+            [{'id': 1, 't': '00:10', 'text': '没有卡片的课'}])
+        _, response = self.request('/api/v1/sessions')
+        rows = {row['file']: row for row in response['sessions']}
+        self.assertEqual(rows['20261021-193609-987133']['cards'], 1)
+        self.assertEqual(rows['20261021-193609-987133']['report'], 'done')
+        self.assertEqual(rows['20261022-080000-000000']['cards'], 0)
+        self.assertEqual(rows['20261022-080000-000000']['report'], 'idle')
+        # 旧字段语义不变；旧网页数组消费不受新增字段影响。
+        for row in rows.values():
+            for field in ('file', 'started_at', 'lines', 'reviews', 'session_id'):
+                self.assertIn(field, row)
+        _, legacy = self.request('/sessions')
+        self.assertIsInstance(legacy, list)
+        self.assertEqual(len(legacy), 2)
+
+    def test_session_missing_file_returns_404_and_bad_name_stays_400(self):
+        code, body = self.request('/api/v1/session?file=20990101-000000-999999')
+        self.assertEqual(code, 404)
+        self.assertEqual(body['error']['code'], 'session_not_found')
+        # 名字非法（非 [0-9-]+）仍是 400 invalid_request。
+        code, body = self.request('/api/v1/session?file=../../config')
+        self.assertEqual(code, 400)
+        self.assertEqual(body['error']['code'], 'invalid_request')
+
+    def test_merge_sessions_creates_new_file_and_keeps_sources(self):
+        a = self.write_session_fixture(
+            '20261021-193609-987133', '2026-10-21 19:36', '10:00',
+            [{'id': 1, 't': '00:10', 'text': '第一句'},
+             {'id': 2, 't': '01:00', 'text': '第二句'}],
+            cards=[{'id': 1, 'term': '学习率', 'cat': '基础', 'ex': '解释', 'why': '', 'src': 'glossary',
+                    't': '00:10', 'created_at': '00:10', 'line_id': 1,
+                    'occurrences': [{'line_id': 1, 't': '00:10'}], 'context': ''}],
+            reviews=[{'id': 'r-a', 'title': '为什么震荡', 't': '01:00', 'line_id': 2,
+                      'pending_line': False, 'context': '第二句', 'background': '',
+                      'explanation': '', 'messages': [], 'done': False}],
+            notes=[{'id': 'n-a', 'line_id': 1, 'text': '笔记A', 'created_at': 'x', 'updated_at': 'x'}])
+        b = self.write_session_fixture(
+            '20261021-195755-416285', '2026-10-21 19:57', '05:00',
+            [{'id': 1, 't': '00:05', 'text': 'B第一句'},
+             {'id': 2, 't': '02:00', 'text': 'B第二句'}],
+            cards=[{'id': 1, 'term': '学习率', 'cat': '基础', 'ex': '后来又讲了一次', 'why': '',
+                    'src': 'glossary', 't': '00:05', 'created_at': '00:05', 'line_id': 1,
+                    'occurrences': [{'line_id': 1, 't': '00:05'}], 'context': ''},
+                   {'id': 2, 'term': 'AdamW', 'cat': '基础', 'ex': '', 'why': '', 'src': 'glossary',
+                    't': '02:00', 'created_at': '02:00', 'line_id': 2, 'occurrences': [], 'context': ''}],
+            reviews=[{'id': 'r-b', 'title': 'AdamW 是什么', 't': '02:00', 'line_id': 1,
+                      'pending_line': False, 'context': 'B第一句', 'background': '',
+                      'explanation': '', 'messages': [], 'done': False}],
+            notes=[{'id': 'n-b', 'line_id': 2, 'text': '笔记B', 'created_at': 'x', 'updated_at': 'x'}])
+        before = {p.name: p.read_bytes() for p in (self.root / 'sessions').glob('*.json')}
+        # 故意倒序传入：后端必须按 started_at 升序拼接。
+        code, result = self.request('/api/v1/sessions/merge',
+                                    {'files': ['20261021-195755-416285', '20261021-193609-987133']},
+                                    key='merge-1')
+        self.assertEqual(code, 200)
+        merged_name = result['file']
+        self.assertTrue(merged_name)
+        # 幂等重放不重复建文件，且返回同一结果。
+        code2, replay = self.request('/api/v1/sessions/merge',
+                                     {'files': ['20261021-195755-416285', '20261021-193609-987133']},
+                                     key='merge-1')
+        self.assertEqual((code2, replay), (code, result))
+        self.assertEqual(len(list((self.root / 'sessions').glob('*.json'))), 3)
+        # 源文件未被改动。
+        after = {p.name: p.read_bytes() for p in (self.root / 'sessions').glob('*.json')}
+        for name, payload in before.items():
+            self.assertEqual(after[name], payload)
+        # 端到端：合并产物出现在会话列表且可被加载。
+        _, listing = self.request('/api/v1/sessions')
+        row = next(r for r in listing['sessions'] if r['file'] == merged_name)
+        self.assertEqual(row['lines'], 4)
+        self.assertEqual(row['cards'], 2)
+        code, response = self.request('/api/v1/session?file=' + merged_name)
+        self.assertEqual(code, 200)
+        session = response['session']
+        self.assertEqual([line['id'] for line in session['lines']], [1, 2, 3, 4])
+        self.assertEqual([line['source'] for line in session['lines']],
+                         ['20261021-193609-987133', '20261021-193609-987133',
+                          '20261021-195755-416285', '20261021-195755-416285'])
+        # 时间戳累计偏移：A 保持原值；B 加上 A 的 10:00 时长。
+        self.assertEqual([line['t'] for line in session['lines']],
+                         ['00:10', '01:00', '10:05', '12:00'])
+        # 卡片：同名术语去重合并 occurrences，id 重编 1..M，锚点重定向。
+        self.assertEqual([card['id'] for card in session['cards']], [1, 2])
+        rate = next(c for c in session['cards'] if c['term'] == '学习率')
+        adamw = next(c for c in session['cards'] if c['term'] == 'AdamW')
+        self.assertEqual(rate['line_id'], 1)
+        self.assertEqual(rate['t'], '00:10')
+        self.assertEqual(rate['occurrences'],
+                         [{'line_id': 1, 't': '00:10'}, {'line_id': 3, 't': '10:05'}])
+        self.assertEqual(adamw['line_id'], 4)
+        self.assertEqual(adamw['t'], '12:00')
+        # 复习锚点与时间戳随行迁移。
+        reviews = {r['id']: r for r in session['reviews']}
+        self.assertEqual(reviews['r-a']['line_id'], 2)
+        self.assertEqual(reviews['r-a']['t'], '01:00')
+        self.assertEqual(reviews['r-b']['line_id'], 3)
+        self.assertEqual(reviews['r-b']['t'], '12:00')
+        notes = {n['id']: n for n in session['notes']}
+        self.assertEqual(notes['n-a']['line_id'], 1)
+        self.assertEqual(notes['n-b']['line_id'], 4)
+        # 全新标识与归档语义：全新 session_id、session_ts=新 stem、stopped、report idle。
+        self.assertNotIn(session['session_id'], ('sid-20261021-193609-987133', 'sid-20261021-195755-416285'))
+        self.assertEqual(session['session_ts'], merged_name)
+        self.assertEqual(session['status'], 'stopped')
+        self.assertEqual(session['report']['status'], 'idle')
+        self.assertEqual(session['report_history'], [])
+        self.assertEqual(session['removed_lines'], [])
+        self.assertEqual(session['merged_from'],
+                         ['20261021-193609-987133', '20261021-195755-416285'])
+        # 合并产物可直接走现有归档报告管线（demo 确定性生成，不做真实云调用）。
+        code, accepted = self.request('/api/v1/report', {'file': merged_name})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.job(accepted['job_id'])['status'], 'done')
+        _, report = self.request('/api/v1/report?file=' + merged_name)
+        self.assertEqual(report['report']['status'], 'done')
+
+    def test_merge_sessions_validates_input_and_missing_files(self):
+        self.write_session_fixture('20261021-193609-987133', '2026-10-21 19:36', '10:00',
+                                   [{'id': 1, 't': '00:10', 'text': '第一句'}])
+        for files in (['20261021-193609-987133'],                     # 少于两节
+                      ['20261021-193609-987133', '20261021-193609-987133'],  # 重复
+                      ['20261021-193609-987133', '../../config'],      # 非法名
+                      '20261021-193609-987133'):                       # 不是列表
+            code, body = self.request('/api/v1/sessions/merge', {'files': files})
+            self.assertEqual(code, 400, files)
+            self.assertEqual(body['error']['code'], 'invalid_request')
+        # 缺文件：404 session_not_found，且不落任何合并产物。
+        code, body = self.request('/api/v1/sessions/merge',
+                                  {'files': ['20261021-193609-987133', '20990101-000000-999999']})
+        self.assertEqual(code, 404)
+        self.assertEqual(body['error']['code'], 'session_not_found')
+        self.assertEqual(len(list((self.root / 'sessions').glob('*.json'))), 1)
+
+    def test_merged_session_audio_spans_resolvable_from_sources(self):
+        ts_a = '20261021-193609-987133'
+        recordings = self.root / 'recordings'
+        recordings.mkdir(parents=True)
+        (recordings / ('lecture-%s-part001.wav' % ts_a)).write_bytes(b'RIFF-fixture')
+        self.write_session_fixture(ts_a, '2026-10-21 19:36', '10:00',
+            [{'id': 1, 't': '00:10', 'text': '带录音的句子',
+              'audio': [{'file': 'lecture-%s-part001.wav' % ts_a, 'start': 0.0,
+                         'end': 1.0, 'approximate': False}]}])
+        self.write_session_fixture('20261021-195755-416285', '2026-10-21 19:57', '05:00',
+            [{'id': 1, 't': '00:05', 'text': '无录音句子'}])
+        _, merged = self.request('/api/v1/sessions/merge',
+                                 {'files': ['20261021-195755-416285', ts_a]}, key='merge-audio')
+        name = merged['file']
+        _, response = self.request('/api/v1/session?file=' + name)
+        session = response['session']
+        # 合并课堂自身没有录音：顶层 recordings 为空，近似 span 合成分支不适用。
+        self.assertEqual(session['recordings'], [])
+        span = session['lines'][0]['audio'][0]
+        self.assertEqual(span['source_session'], ts_a)
+        self.assertIn('recording=lecture-%s-part001.wav' % ts_a, span['url'])
+        self.assertIn('file=' + name, span['url'])
+        # 来源录音仍在时，逐行回放可用。
+        code, audio = self.request('/api/v1/audio?recording=lecture-%s-part001.wav&file=%s' % (ts_a, name))
+        self.assertEqual(code, 200)
+        self.assertEqual(audio, 'RIFF-fixture')
+        # 来源录音被删后：span 无 url、音频 404，但合并会话仍可正常阅读。
+        (recordings / ('lecture-%s-part001.wav' % ts_a)).unlink()
+        _, after = self.request('/api/v1/session?file=' + name)
+        span_after = after['session']['lines'][0]['audio'][0]
+        self.assertNotIn('url', span_after)
+        code, body = self.request('/api/v1/audio?recording=lecture-%s-part001.wav&file=%s' % (ts_a, name))
+        self.assertEqual(code, 404)
+        self.assertEqual(body['error']['code'], 'audio_not_found')
 
     def test_legacy_web_and_api_remain_available(self):
         self.assertEqual(self.request('/')[0], 200)

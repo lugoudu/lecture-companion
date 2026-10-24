@@ -29,6 +29,13 @@
 原生 UI 默认连接真实模式；手动验证必须设置 `LC_MODE=demo`，并确认测试进程使用独立数据目录。
 共享 `.venv` 只用于运行；依赖修改另建环境并记录依赖变化。当前 requirements.txt 不是完整跨机器锁文件。
 
+## 录音整理与孤儿清理（scripts/prune_orphans.py）
+
+- `python3 scripts/prune_orphans.py [--data-dir DIR]` 只读列出无 `sessions/<ts>.json` 对应的录音/转写/笔记家族：同一节课的文件按时间戳聚类（核心 wav/transcript 相邻超 5 分钟视为不同课；旧课 notes 秒级漂移在 90 秒内归入最近核心）。
+- 分类：`orphan`（只有录音的族）与 `broken`（纯空壳/超短头文件，如 44 字节纯 WAV 头）为可删候选；`legacy`（有笔记或转写的旧课）默认保护，仅显示；`tracked`（有 sessions 记录）不列入。
+- 删除必须 `--apply --ts <家族键>` 逐家族进行，且每个文件交互确认（答 n、EOF 或 Ctrl-C 即跳过）；无 `--apply` 时绝不删除。在档课请先在应用内删除。
+- 单测见 `tests/test_prune_orphans.py`，全部使用临时目录复刻真实命名模式（同小时多课、微秒分段、空壳头文件），不触真实 recordings/notes/sessions。
+
 ## 消息服务
 
 - 开源实现：MCP Agent Mail，固定源码版本写在服务目录的 `config/version.json`。
@@ -60,15 +67,20 @@
 重新启动：`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.agent-collaboration.mail.plist`。
 Git 基线与服务数据库都在同一台电脑；需要异机备份/远程托管时另行安排。
 
-## 本次验收状态（2026-10-22）
+## 本次验收状态（2026-10-25 核对）
 
-- Python：60 项，57 通过、3 项真实 ASR 跳过。
-- JS 桥接、隔离 demo smoke、Swift 原生集成、release 构建：通过。
-- 现有 Swift smoke 中有 evaluateJavaScript 异步替代建议警告，不影响编译。
-- 服务健康、MCP 握手、未认证请求拒绝：通过。
-- 用户已批准三客户端 30 天 writer 凭据；有效至 2026-11-21 17:10:54（北京时间），默认角色仍为 reader。到期须重新签发并更新对应客户端配置。
+- Python：83 项，80 通过、3 项真实 ASR 按约定跳过。
+- JS 语法、阅读桥接、报告页渲染回归（含孤立管道行防死循环）、隔离 demo smoke：通过。
+- Swift 原生集成（`dev.py native-check`）：通过（2026-10-25 复跑）；现有 Swift smoke 中有 evaluateJavaScript 异步替代建议警告，不影响编译。release 构建本轮未复跑（上一轮通过）。
+- 服务健康、MCP 握手、未认证请求拒绝：通过（2026-10-22 验证，本轮未复跑）。
+- 用户已批准三客户端 30 天 writer 凭据；有效至 2026-11-21 17:10:54（北京时间），默认角色仍为 reader。到期处置见下方“挂账待办”。
 - 读取三端实际配置的独立 MCP 协议客户端已完成三向消息发送、收取、确认及文件预约冲突测试；预约已释放。
 - 无认证、错误受众/发行者/签名及过期凭据均被拒绝（401），reader 写入被拒绝（403）。
 - Codex 重启后，本聊天原生 MCP 已通过健康检查、注册 VioletBeaver 和读取收件箱。ZCode/DSH 真实模型会话仍须重新加载 MCP 后验证；协议测试不等同于模型会话联调。
 - 服务有一处本地 Authlib audience 校验兼容补丁，升级前保留并复核；源代码不是未修改的上游版本。未实现空闲 agent 自动唤醒。
-- 未修改阅读页和产品功能；未进行真实麦克风或云端模型调用测试。
+- 未进行真实麦克风或云端模型调用测试。
+
+## 挂账待办（显式跟踪）
+
+- 已安装到 `~/Applications` 的旧构建仍含报告页白屏缺陷：LC-004 修复只合入了源码，日用 App 未升级。待授权后用 `scripts/build_native.sh --install` 重建升级；升级前历史课堂报告页在旧构建中仍会白屏（见 docs/tasks.json LC-004）。
+- MCP writer 凭据 2026-11-21 17:10:54（北京时间）到期：须重新签发并更新对应客户端配置，默认角色仍为 reader。

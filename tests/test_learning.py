@@ -81,6 +81,16 @@ class LearningTests(unittest.TestCase):
         c=next(c for c in self.m.STATE.snapshot()['cards'] if c['term']=='学习率')
         self.assertEqual([o['line_id'] for o in c['occurrences']], [1])
 
+    def test_term_split_by_pause_across_lines_still_matches(self):
+        # 老师停顿把「奖励作弊」切成两句：仅当第二句拼上第一句尾巴时才命中
+        self.m.commit_text('这一节最后讲防奖励')
+        self.m.commit_text('作弊的常见对策。')
+        cards=self.m.STATE.snapshot()['cards']
+        self.assertIn('奖励作弊',[c['term'] for c in cards])
+        card=next(c for c in cards if c['term']=='奖励作弊')
+        self.assertEqual(card['line_id'],2)
+        self.assertEqual([o['line_id'] for o in card['occurrences']], [2])
+
     def test_late_ai_card_binds_original_line(self):
         self.m.commit_text('第一段原句')
         self.m.commit_text('第二段无关内容')

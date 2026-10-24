@@ -45,6 +45,74 @@ class ReportGenerationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 reporting.generate({},snap,lambda *a:response)
 
+    def test_review_dialogue_messages_never_enter_source_chunks(self):
+        dialogue = [{'role': r, 'content': '多轮对话原文' * 1600}
+                    for r in ('user', 'assistant', 'user', 'assistant', 'user', 'assistant')]
+        review = {'t': '01:00', 'title': '带对话的疑问', 'context': '当前原句',
+                  'background': '课堂前文', 'explanation': '卡片解释',
+                  'messages': dialogue, 'done': True}
+        chunks = list(reporting.source_chunks({'lines': [{'id': 1, 't': '00:12', 'text': '课堂正文'}],
+                                               'reviews': [review]}))
+        joined = '\n'.join(c for c, _ in chunks)
+        # 瘦身后一条带多轮对话的疑问不再独占多个 5500 字符块，messages 内容不进源材料。
+        self.assertEqual(len(chunks), 1)
+        self.assertNotIn('"role"', joined)
+        self.assertNotIn('多轮对话原文', joined)
+        for keep in ('带对话的疑问', '当前原句', '课堂前文', '卡片解释'):
+            self.assertIn(keep, joined)
+
+
+class ReportResumeTests(unittest.TestCase):
+    @staticmethod
+    def flaky_map(fixed):
+        calls = []
+        def call(llm, messages, **kwargs):
+            if '仅返回JSON' not in messages[0]['content']:
+                return '本讲依次介绍全部主题。'
+            text = messages[-1]['content']
+            calls.append(text[:20])
+            stamps = re.findall(r'^\[([^]]+)\]', text, re.M)
+            if '知识点5' in text and not fixed['on']:
+                return 'not-json'
+            return json.dumps({'overview': '本段概览', 'topics': [
+                {'title': '主题' + t, 't': t, 'body': '原文讲解：' + text[:40]} for t in dict.fromkeys(stamps)],
+                'terms': [{'term': '术语' + stamps[-1], 'definition': '来自本段'}]}, ensure_ascii=False)
+        return call, calls
+
+    def test_retry_reuses_successful_pieces_only(self):
+        snap = {'lines': [{'id': i + 1, 't': '%02d:00' % i, 'text': '知识点%d' % i + '甲' * 3000}
+                          for i in range(6)]}
+        fixed = {'on': False}
+        call, calls = self.flaky_map(fixed)
+        cache = {}
+        with self.assertRaises(ValueError):
+            reporting.generate({}, snap, call, cache=cache)
+        # 5 个好段各 1 次调用，坏段烧完 3 次尝试；只有成功段入缓存。
+        self.assertEqual(len(calls), 8)
+        self.assertEqual(len(cache), 5)
+        fixed['on'] = True
+        calls.clear()
+        result = reporting.generate({}, snap, call, cache=cache)
+        # 重试只重算修复后的坏段，已成功段不再调用模型。
+        self.assertEqual(len(calls), 1)
+        self.assertIn('主题05:00', result)
+
+    def test_changed_source_invalidates_cached_piece(self):
+        snap = {'lines': [{'id': 1, 't': '00:12', 'text': '旧正文'}]}
+        cache = {}
+        reporting.generate({}, snap, fake_map, cache=cache)
+        self.assertEqual(len(cache), 1)
+        snap['lines'][0]['text'] = '新正文'
+        calls = []
+        def counting(llm, messages, **kwargs):
+            if '仅返回JSON' not in messages[0]['content']:
+                return '本讲概览。'
+            calls.append(1)
+            return fake_map(llm, messages, **kwargs)
+        reporting.generate({}, snap, counting, cache=cache)
+        # 块内容指纹不符 → 该段自动失效并重算。
+        self.assertEqual(len(calls), 1)
+
 
 class ReportAPITests(unittest.TestCase):
     setUp = fixtures.NativeBackendTests.setUp
@@ -72,7 +140,7 @@ class ReportAPITests(unittest.TestCase):
         path, source = self.archive()
         live = self.c.STATE.snapshot()
         entered, gate = threading.Event(), threading.Event()
-        def generate(llm, snap, call):
+        def generate(llm, snap, call, cache=None):
             self.assertEqual(snap, source)
             entered.set()
             self.assertTrue(gate.wait(3))
@@ -138,7 +206,7 @@ class ReportAPITests(unittest.TestCase):
         entered = [threading.Event() for _ in range(3)]
         gate = threading.Event()
         jobs = []
-        def generate(llm, snap, call):
+        def generate(llm, snap, call, cache=None):
             index = next((i for i, p in enumerate(paths) if p.stem == snap['session_id']), 2)
             entered[index].set()
             if not gate.wait(3):
@@ -237,4 +305,32 @@ class ReportAPITests(unittest.TestCase):
         self.assertEqual(self.request('/api/v1/report',{})[0],400)
         self.prepare();self.runtime.args.no_llm=True
         self.assertEqual(self.request('/api/v1/report',{})[0],409)
+
+    def test_demo_runtime_returns_deterministic_report(self):
+        # 不替换 llm_post：走 runtime 自带的确定性演示应答，报告链路在无密钥通道可演示。
+        self.c.STATE.update(lines=[{'id': 1, 't': '00:12', 'text': '演示课堂第一段', 'line_revision': 0},
+                                   {'id': 2, 't': '00:40', 'text': '演示课堂第二段', 'line_revision': 0}])
+        _, accepted = self.request('/api/v1/report', {})
+        done = self.job(accepted['job_id'])
+        self.assertEqual(done['status'], 'done')
+        report = done['result']['report']
+        self.assertEqual(report['model'], 'demo')
+        for marker in ('演示', '00:12', '00:40', '本讲概览', '知识点', '术语表', '值得回看的位置'):
+            self.assertIn(marker, report['markdown'])
+        # 演示应答对非报告提示保持原固定文案，不得抛异常（签名同 llm_post：llm 在前）。
+        self.assertIn('演示回答', self.c.llm_post({'model': 'demo'}, [{'role': 'system', 'content': '复习解释'},
+                                                   {'role': 'user', 'content': '举个例子'}]))
+        # 成功后按目标清空段级缓存（companion 接线）。
+        self.assertNotIn('report', self.c._REPORT_PIECE_CACHE)
+
+    def test_report_piece_cache_lifecycle_at_api_level(self):
+        self.prepare()
+        self.c.llm_post = lambda *a, **k: (_ for _ in ()).throw(RuntimeError('网络错误'))
+        _, accepted = self.request('/api/v1/report', {})
+        self.assertEqual(self.job(accepted['job_id'])['status'], 'error')
+        self.assertIn('report', self.c._REPORT_PIECE_CACHE)  # 失败保留缓存供重试
+        self.c.llm_post = fake_map
+        _, accepted = self.request('/api/v1/report', {'regenerate': True})
+        self.assertEqual(self.job(accepted['job_id'])['status'], 'done')
+        self.assertNotIn('report', self.c._REPORT_PIECE_CACHE)  # 成功清空
 

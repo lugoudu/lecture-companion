@@ -55,7 +55,7 @@ add('/api/v1/status','get','Lightweight state',response_schema({'state':ref('Sta
 add('/api/v1/state','get','Incremental transcript and revision-based collections',ref('Delta'),params=[query('session_id',S),query('after_line',{'type':'integer','minimum':0,'default':0}),query('revision',{'type':'integer','minimum':-1,'default':-1}),query('limit',{'type':'integer','minimum':1,'maximum':1000,'default':200})])
 add('/api/v1/settings','get','Redacted provider settings',ref('Settings'))
 add('/api/v1/jobs','get','Accepted background job status',ref('Job'),params=[query('id',S,True)])
-add('/api/v1/sessions','get','Most recent 100 lessons',response_schema({'sessions':array(obj({'file':S,'started_at':S,'lines':I,'reviews':I,'session_id':S},['file','started_at','lines','reviews','session_id']))},['sessions']))
+add('/api/v1/sessions','get','Most recent 100 lessons',response_schema({'sessions':array(obj({'file':S,'started_at':S,'lines':I,'reviews':I,'session_id':S,'recordings_count':I,'recordings_bytes':I},['file','started_at','lines','reviews','session_id','recordings_count','recordings_bytes'])),'total_bytes':I},['sessions','total_bytes']))
 add('/api/v1/session','get','Archived full lesson',response_schema({'session':ref('Session')},['session']),params=[query('file',S,True)])
 add('/api/v1/notes.md','get','Markdown for current or archived lesson',S,params=[query('file',S)],markdown=True)
 add('/api/v1/start','post','Manually start recognition',response_schema({'started':B,'already':B},['started','already']))

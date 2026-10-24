@@ -12,6 +12,7 @@
   --hair-strong: rgba(28, 44, 34, .16);
   --mark: #2f6d52;
   --mark-soft: rgba(47, 109, 82, .08);
+  --note-bg: #f6f7f6;
   --font-scale: 1;
   --line-height: 1.9;
 }
@@ -26,6 +27,7 @@
   --hair-strong: rgba(255, 255, 255, .16);
   --mark: #7fbd9e;
   --mark-soft: rgba(127, 189, 158, .12);
+  --note-bg: rgba(255, 255, 255, .05);
 }
 
 * { box-sizing: border-box; }
@@ -210,6 +212,10 @@ button { font: inherit; }
 }
 .link:hover { text-decoration: underline; text-underline-offset: 3px; }
 
+/* 可点击但呈禁用态的提示入口：不用 disabled 属性，否则 WKWebView 不派发 click */
+.link.link-hint { color: var(--muted); }
+.link.link-hint:hover { text-decoration: none; }
+
 button:focus-visible {
   outline: 2px solid var(--mark);
   outline-offset: 2px;
@@ -318,7 +324,7 @@ button:focus-visible {
 .line > .edit-actions:has(.meta) { opacity:1; }
 .inline-editor { margin:10px 0; }
 .inline-editor textarea { width:100%; resize:vertical; font:inherit; line-height:1.7; color:var(--ink); background:var(--paper); border:1px solid var(--hair-strong); border-radius:6px; padding:10px; }
-.lesson-note { margin:10px 0 4px 16px; padding:8px 12px; background:#f6f7f6; font-size:13px; }
+.lesson-note { margin:10px 0 4px 16px; padding:8px 12px; background:var(--note-bg); font-size:13px; }
 .lesson-note p { margin:0; white-space:pre-wrap; }
 .lesson-note button + button { margin-left:14px; }
 .note-footer { margin-top:16px; }
