@@ -377,7 +377,10 @@ def handler_class(runtime):
                 elif path == '/api/v1/settings':
                     self.success(runtime.settings())
                 elif path == '/api/v1/sessions':
-                    self.success({'sessions': c.session_list()})
+                    sessions = c.session_list()
+                    # total_bytes 只加在这层包装上：旧网页 /sessions 直接消费 session_list() 的数组。
+                    self.success({'sessions': sessions,
+                                  'total_bytes': sum(r.get('recordings_bytes', 0) for r in sessions)})
                 elif path == '/api/v1/session':
                     self.success({'session': c.load_session(query.get('file', [''])[0])})
                 elif path == '/api/v1/report':

@@ -182,7 +182,8 @@ CORRECTIONS = [(re.compile(p, re.I), r) for p, r in P]
 
 FILLERS = list('呃嗯哦噢喔唉哎诶啊呀嘛呢')
 STUTTER = re.compile(r'(?<![\u4e00-\u9fff])(这个|那个|就是|我们|你们|大家|其实|然后|反正|但是|所以)(?: )?\1(?![\u4e00-\u9fff])')
-SEG_RE = re.compile(r'^\*\*\[(\d{2}):(\d{2})\]\*\*\s?(.*)$')
+# 分钟不限位数（100 分钟起 fmt_elapsed 输出三位分钟），秒仍两位；与 CARD_RE 的 \d+ 对齐。
+SEG_RE = re.compile(r'^\*\*\[(\d+):(\d{2})\]\*\*\s?(.*)$')
 CARD_RE = re.compile(r'^### (.+?)　`(.+?)`　(\d+:\d+)\s*$')
 
 

@@ -44,6 +44,10 @@ struct SessionRow: Decodable, Identifiable, Hashable, Sendable {
     var lines: Int = 0
     var reviews: Int = 0
     var sessionId: String = ""
+    /// 该课录音文件数与字节数。旧后端不返回这两个 key，
+    /// 必须 Optional 让合成解码走 decodeIfPresent，否则整个列表会解码失败。
+    var recordingsCount: Int?
+    var recordingsBytes: Int?
 
     var id: String { file }
 
@@ -51,6 +55,8 @@ struct SessionRow: Decodable, Identifiable, Hashable, Sendable {
         case file, lines, reviews
         case startedAt = "started_at"
         case sessionId = "session_id"
+        case recordingsCount = "recordings_count"
+        case recordingsBytes = "recordings_bytes"
     }
 }
 
@@ -77,6 +83,26 @@ struct SessionResponse: Decodable, Sendable {
 
 struct SessionsResponse: Decodable, Sendable {
     var sessions: [SessionRow]
+    /// 全部在档课堂录音的字节合计；旧后端缺失该 key 时为 nil。
+    var totalBytes: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case sessions
+        case totalBytes = "total_bytes"
+    }
+}
+
+/// sessions() 的传链载体：行数据 + 顶层总占用一起交给 AppModel。
+struct SessionsListing: Sendable {
+    var rows: [SessionRow]
+    var totalBytes: Int?
+}
+
+/// 字节数 → “40 MB / 1.2 GB” 这类文件占用文案（countStyle=.file）。
+enum DiskUsageFormat {
+    static func text(_ bytes: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
 }
 
 // MARK: - 追问

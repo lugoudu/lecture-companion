@@ -14,6 +14,8 @@ struct IntegrationProbe {
         _ = NSApplication.shared
         IntegrationProbe().testSameLineRevision()
         IntegrationProbe().testReportTargetIsolation()
+        try IntegrationProbe().testSessionsListingDecoding()
+        try IntegrationProbe().testRemoveRecordingFamily()
         try await IntegrationProbe().testDemoSessionIsolationSettingsAndSafeRestart()
         print("PASS: native settings, card ask, archive isolation, graceful restart")
     }
@@ -89,6 +91,50 @@ struct IntegrationProbe {
         require(model.report == nil)
         print("PASS: native report delta, unchanged preservation, session reset")
         print("PASS: native same-ID revision, removals, notes and session reset")
+    }
+
+    /// 录音整理域：sessions 响应对旧后端（缺 recordings_bytes/recordings_count/total_bytes）
+    /// 与新后端都必须解码成功——Optional 字段缺失时得 nil，绝不能让整个历史列表解码失败。
+    func testSessionsListingDecoding() throws {
+        let legacy = #"{"ok":true,"api_version":1,"sessions":[{"file":"20261021-193609","started_at":"2026-10-21 19:36","lines":3,"reviews":0,"session_id":"abc"}]}"#
+        let legacyResponse = try JSONDecoder().decode(SessionsResponse.self, from: Data(legacy.utf8))
+        require(legacyResponse.sessions.count == 1)
+        require(legacyResponse.sessions[0].recordingsBytes == nil && legacyResponse.sessions[0].recordingsCount == nil,
+                "旧后端缺 key 必须解码为 nil")
+        require(legacyResponse.totalBytes == nil)
+        let fresh = #"{"ok":true,"api_version":1,"sessions":[{"file":"20261021-193609","started_at":"2026-10-21 19:36","lines":3,"reviews":0,"session_id":"abc","recordings_count":2,"recordings_bytes":40038444}],"total_bytes":40038444}"#
+        let freshResponse = try JSONDecoder().decode(SessionsResponse.self, from: Data(fresh.utf8))
+        require(freshResponse.sessions[0].recordingsBytes == 40038444)
+        require(freshResponse.sessions[0].recordingsCount == 2)
+        require(freshResponse.totalBytes == 40038444)
+        require(DiskUsageFormat.text(40038444).contains("MB"), "字节要格式化成文件占用文案")
+        print("PASS: sessions listing decoding (legacy & fresh payloads)")
+    }
+
+    /// 录音整理域：removeRecordingFamily 只删 lecture-<ts>* 家族，逐文件存在性检查，
+    /// 不动其它课、转写稿，非法 ts 一律不删。
+    func testRemoveRecordingFamily() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appending(path: "lc-probe-\(UUID().uuidString)")
+        let recordings = tmp.appending(path: "recordings")
+        try FileManager.default.createDirectory(at: recordings, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let ts = "20261021-193609-987133"
+        for name in ["lecture-\(ts)-part001.wav", "lecture-\(ts)-part002.wav",
+                     "transcript-\(ts).md",
+                     "lecture-20261020-150532-055240-part001.wav"] {
+            try Data([0x00]).write(to: recordings.appending(path: name))
+        }
+        let removed = AppModel.removeRecordingFamily(ts: ts, dataDir: tmp)
+        require(removed == 2, "应只删除该课的两段 wav")
+        let left = try FileManager.default.contentsOfDirectory(atPath: recordings.path).sorted()
+        require(left == ["lecture-20261020-150532-055240-part001.wav", "transcript-\(ts).md"],
+                "转写稿与其它课必须保留")
+        require(AppModel.removeRecordingFamily(ts: "../sessions/x", dataDir: tmp) == 0,
+                "非法 ts 不得删除任何文件")
+        require(AppModel.removeRecordingFamily(ts: "", dataDir: tmp) == 0)
+        require(AppModel.removeRecordingFamily(ts: ts, dataDir: nil) == 0)
+        print("PASS: removeRecordingFamily scoped deletion")
     }
 
     @MainActor

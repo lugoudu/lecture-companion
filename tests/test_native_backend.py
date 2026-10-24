@@ -383,6 +383,39 @@ class NativeBackendTests(unittest.TestCase):
         (self.c.STATIC/'reading').symlink_to(outside, target_is_directory=True)
         self.assertEqual(self.request('/reading/secret.txt')[0], 404)
 
+    def test_sessions_report_recording_disk_usage(self):
+        sessions = self.root / 'sessions'
+        recordings = self.root / 'recordings'
+        sessions.mkdir(parents=True)
+        recordings.mkdir()
+        plan = {'20261021-193609-987133': [4000, 1000], '20261021-195755-416285': [5000]}
+        for ts, sizes in plan.items():
+            (sessions / (ts + '.json')).write_text(json.dumps(
+                {'started_at': ts, 'lines': [], 'reviews': [], 'session_id': 'sid-' + ts}),
+                encoding='utf-8')
+            for index, size in enumerate(sizes, 1):
+                (recordings / ('lecture-%s-part%03d.wav' % (ts, index))).write_bytes(b'0' * size)
+        # 一节没有任何录音文件的课：字段应为 0 而不是缺失。
+        (sessions / '20261022-080000-000000.json').write_text(json.dumps(
+            {'started_at': 'x', 'lines': [], 'reviews': [], 'session_id': 'sid-empty'}),
+            encoding='utf-8')
+        # 孤儿录音（无 session JSON）不计入任何行，也不计入 total_bytes。
+        (recordings / 'lecture-20261015-100038.wav').write_bytes(b'0' * 1234)
+        _, response = self.request('/api/v1/sessions')
+        rows = {row['file']: row for row in response['sessions']}
+        self.assertEqual(rows['20261021-193609-987133']['recordings_count'], 2)
+        self.assertEqual(rows['20261021-193609-987133']['recordings_bytes'], 5000)
+        self.assertEqual(rows['20261021-195755-416285']['recordings_count'], 1)
+        self.assertEqual(rows['20261021-195755-416285']['recordings_bytes'], 5000)
+        self.assertEqual(rows['20261022-080000-000000']['recordings_count'], 0)
+        self.assertEqual(rows['20261022-080000-000000']['recordings_bytes'], 0)
+        self.assertEqual(response['total_bytes'], 10000)
+        # 旧网页端点直接消费 session_list() 的数组，行内新增字段不得破坏它。
+        _, legacy = self.request('/sessions')
+        self.assertIsInstance(legacy, list)
+        self.assertEqual(len(legacy), 3)
+        self.assertTrue(all('recordings_bytes' in row for row in legacy))
+
     def test_legacy_web_and_api_remain_available(self):
         self.assertEqual(self.request('/')[0], 200)
         code, state = self.request('/state')

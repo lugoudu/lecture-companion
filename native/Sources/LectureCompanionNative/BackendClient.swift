@@ -135,9 +135,9 @@ struct BackendClient: Sendable {
         return try await post("/api/v1/settings/test", body: body)
     }
 
-    func sessions() async throws -> [SessionRow] {
+    func sessions() async throws -> SessionsListing {
         let response: SessionsResponse = try await get(baseURL.appending(path: "/api/v1/sessions"))
-        return response.sessions
+        return SessionsListing(rows: response.sessions, totalBytes: response.totalBytes)
     }
 
     func session(file: String) async throws -> SessionDetail {

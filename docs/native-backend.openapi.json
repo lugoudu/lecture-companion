@@ -712,6 +712,12 @@
                           },
                           "session_id": {
                             "type": "string"
+                          },
+                          "recordings_count": {
+                            "type": "integer"
+                          },
+                          "recordings_bytes": {
+                            "type": "integer"
                           }
                         },
                         "required": [
@@ -719,15 +725,21 @@
                           "started_at",
                           "lines",
                           "reviews",
-                          "session_id"
+                          "session_id",
+                          "recordings_count",
+                          "recordings_bytes"
                         ]
                       }
+                    },
+                    "total_bytes": {
+                      "type": "integer"
                     }
                   },
                   "required": [
                     "ok",
                     "api_version",
-                    "sessions"
+                    "sessions",
+                    "total_bytes"
                   ]
                 }
               }

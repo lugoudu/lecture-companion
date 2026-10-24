@@ -29,6 +29,13 @@
 原生 UI 默认连接真实模式；手动验证必须设置 `LC_MODE=demo`，并确认测试进程使用独立数据目录。
 共享 `.venv` 只用于运行；依赖修改另建环境并记录依赖变化。当前 requirements.txt 不是完整跨机器锁文件。
 
+## 录音整理与孤儿清理（scripts/prune_orphans.py）
+
+- `python3 scripts/prune_orphans.py [--data-dir DIR]` 只读列出无 `sessions/<ts>.json` 对应的录音/转写/笔记家族：同一节课的文件按时间戳聚类（核心 wav/transcript 相邻超 5 分钟视为不同课；旧课 notes 秒级漂移在 90 秒内归入最近核心）。
+- 分类：`orphan`（只有录音的族）与 `broken`（纯空壳/超短头文件，如 44 字节纯 WAV 头）为可删候选；`legacy`（有笔记或转写的旧课）默认保护，仅显示；`tracked`（有 sessions 记录）不列入。
+- 删除必须 `--apply --ts <家族键>` 逐家族进行，且每个文件交互确认（答 n、EOF 或 Ctrl-C 即跳过）；无 `--apply` 时绝不删除。在档课请先在应用内删除。
+- 单测见 `tests/test_prune_orphans.py`，全部使用临时目录复刻真实命名模式（同小时多课、微秒分段、空壳头文件），不触真实 recordings/notes/sessions。
+
 ## 消息服务
 
 - 开源实现：MCP Agent Mail，固定源码版本写在服务目录的 `config/version.json`。

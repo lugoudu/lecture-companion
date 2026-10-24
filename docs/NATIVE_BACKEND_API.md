@@ -49,7 +49,7 @@ stdout 为逐行 JSON，stderr 为日志，原生端应持续消费两条管道�
 | GET /api/v1/state | session_id、after_line、revision、limit | 下述增量结构 |
 | GET /api/v1/settings | 无 | provider、profiles、llm_enabled、save_media、cloud_disabled；不返回密钥 |
 | GET /api/v1/jobs?id=… | job_id | job_id、kind、key、status；完成后 result，失败后 error 字符串 |
-| GET /api/v1/sessions | 无 | sessions 数组：file、started_at、lines 数量、reviews 数量、session_id；最近最多 100 条 |
+| GET /api/v1/sessions | 无 | sessions 数组：file、started_at、lines 数量、reviews 数量、session_id、recordings_count（该课录音文件数）、recordings_bytes（该课录音字节数，无录音为 0）；顶层 total_bytes 为全部在档课堂录音字节合计；最近最多 100 条 |
 | GET /api/v1/session?file=… | sessions 返回的 file，不带 .json | session：完整历史课堂 |
 | GET /api/v1/notes.md | 可选 file，省略表示当前课 | UTF-8 Markdown 下载；保存对话框由原生端实现 |
 

@@ -1069,15 +1069,37 @@ def finish_session(asr_timeout=None, summarize=True):
 
 def session_list():
     rows = []
+    rec_dir = data_root() / 'recordings'
     for p in sorted((data_root() / 'sessions').glob('*.json'), reverse=True)[:100]:
         try:
             d = json.loads(p.read_text(encoding='utf-8'))
-            rows.append({'file': p.stem, 'started_at': d.get('started_at', p.stem),
-                         'lines': len(d['lines']), 'reviews': len(d.get('reviews', [])),
-                         'session_id': d['session_id']})
+            row = {'file': p.stem, 'started_at': d.get('started_at', p.stem),
+                   'lines': len(d['lines']), 'reviews': len(d.get('reviews', [])),
+                   'session_id': d['session_id']}
+            row.update(_recording_usage(rec_dir, p.stem))
+            rows.append(row)
         except (OSError, ValueError, KeyError):
             continue
     return rows
+
+
+def _recording_usage(rec_dir, ts):
+    """按会话时间戳前缀统计该课录音文件的数量与字节数（只读 st_size）。"""
+    if not re.fullmatch(r'[0-9-]+', ts or ''):
+        return {}
+    try:
+        directory = rec_dir.resolve()
+        candidates = [rec_dir / ('lecture-' + ts + '.wav')] + sorted(rec_dir.glob('lecture-' + ts + '-part*.wav'))
+        files = [p for p in candidates if p.is_file() and p.resolve().parent == directory]
+    except OSError:
+        return {'recordings_count': 0, 'recordings_bytes': 0}
+    total = 0
+    for p in files:
+        try:
+            total += p.stat().st_size
+        except OSError:
+            pass
+    return {'recordings_count': len(files), 'recordings_bytes': total}
 
 
 def load_session(name):
