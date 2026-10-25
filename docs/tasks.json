@@ -74,7 +74,7 @@
     {
       "id": "LC-005",
       "title": "课堂伴侣原生预览六领域改进清扫",
-      "status": "in_progress",
+      "status": "done",
       "owner": "调查员-整体质量与缺陷（ZCode 会话）",
       "acceptance": [
         "六个调查领域各自的确证改进项落地，改动小而确定，不混入真实录音、密钥或云端调用",
@@ -82,7 +82,8 @@
         "python3 scripts/dev.py native-check 全绿；涉及原生编译的改动另过 python3 scripts/dev.py build",
         "每项改动附 commit、测试证据与明确的未验证项，由协调者复核后合入 main"
       ],
-      "branch": "task/lc-005-quality-sweep"
+      "branch": "task/lc-005-quality-sweep",
+      "verification": "六领域清扫已于 2026-10-25 全部过门禁并合入 main（merge d682571，工作流交付，单测 82→121）；遗留项（历史删除静默失败、awaitJob 超时错位、viewArchivedReport 跨课错配、笔记字数与字节上限不一致、~/Applications 旧版 App 待人工升级）转入 LC-007 范围。"
     },
     {
       "id": "LC-006",
@@ -97,6 +98,22 @@
         "侧边栏听课与非 live 工具栏一键回到听课；不 push、不安装"
       ],
       "verification": "Codex 实现：AppModel.section didSet 统一收敛归档态（live/review 必清、history/report 保留语境），showsReading 收敛为单一不变量 (live && !archive) || (history && archive)，移除逐页排除补丁；非 live 工具栏新增「回到听课」一键返回；openArchive 增加 requestSeq 防过期异步加载抢回导航。ZCode 主机复跑验证（Codex 沙箱禁 socket.bind，其本地失败均为环境所致）：dev.py check 121 项 OK（skipped=3，退出码 0）；native-check 全绿（退出码 0），新增探针 PASS: navigation invariant (archive → review/report/live, overlay regression, home, stale load)。后端经代码路径核实无需改动（导航仅模型态变化，报告仍按 reportTarget 隔离）。待人工点验：真实窗口内侧边栏四板块往返、历史课堂与待复习互切的视觉无叠加。"
+    },
+    {
+      "id": "LC-007",
+      "title": "运行现状核验与第二轮完善：界面与逻辑缺陷修复、多课堂合并完善、报告生成流程优化",
+      "status": "in_progress",
+      "owner": "ZCode 第二轮工作流",
+      "depends_on": [
+        "LC-005"
+      ],
+      "acceptance": [
+        "四个领域（原生界面与导航、多课堂合并、课堂报告生成、后端逻辑与数据完整性）确证改进项落地",
+        "dev.py check 与 native-check 全绿（触及 Swift 另过 build）",
+        "多课堂合并硬性约束逐条核验并补齐缺口",
+        "报告生成流程与设计改进落地并同步 REPORT_SPEC"
+      ],
+      "branch": "task/lc-007-runtime-hardening"
     }
   ]
 }
