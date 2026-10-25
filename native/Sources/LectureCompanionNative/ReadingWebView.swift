@@ -10,7 +10,7 @@ struct ReadingWebView: NSViewRepresentable {
     let sessionID: String
     let status: BackendState
     let fontScale: Double
-    let scrollTarget: Int?
+    let scrollTarget: ScrollRequest?
     let prefix: [TranscriptLine]
     var readOnly: Bool = false
     let onIntent: @MainActor (String, Int?, Int?) -> Void
@@ -65,7 +65,7 @@ struct ReadingWebView: NSViewRepresentable {
         private var pushedLines: [Int: TranscriptLine] = [:]
         private var pushedCards: [ConceptCard] = []
         private var pushedFontScale: Double = 0
-        private var pushedScrollTarget: Int?
+        private var pushedScrollTarget: ScrollRequest?
         private var pushedPrefix: [TranscriptLine] = []
         /// 已推送到页面的行文本，用来发现第二遍修订
         private var pushedText: [Int: String] = [:]
@@ -77,7 +77,7 @@ struct ReadingWebView: NSViewRepresentable {
 
         func sync(view: WKWebView, url: URL?, sessionID: String,
                   lines: [TranscriptLine], cards: [ConceptCard],
-                  status: BackendState, fontScale: Double, scrollTarget: Int?,
+                  status: BackendState, fontScale: Double, scrollTarget: ScrollRequest?,
                   prefix: [TranscriptLine], readOnly: Bool, notes: [LessonNote] = [], recordings: [LessonRecording] = []) {
             guard let url else { return }
             if loadedURL != url {
@@ -140,9 +140,10 @@ struct ReadingWebView: NSViewRepresentable {
 
             if !readOnly { eval(view, "window.LC.setState(\(statusJSON(status)))") }
 
+            // nonce 保证同一行的重复定位也能各自触发一次滚动。
             if let target = scrollTarget, target != pushedScrollTarget {
                 pushedScrollTarget = target
-                eval(view, "window.LC.scrollToLine(\(target))")
+                eval(view, "window.LC.scrollToLine(\(target.lineId))")
             }
         }
 

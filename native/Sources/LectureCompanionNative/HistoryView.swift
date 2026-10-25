@@ -125,7 +125,8 @@ struct HistoryView: View {
         return items + "\n\n将按上课时间先后拼成一节全新课堂；所选原始课堂全部保留，录音回放取决于原录音文件仍在。"
     }
 
-    /// 删除确认文案按事实枚举清单：默认只删课堂记录 JSON，录音/笔记/转写稿保留；
+    /// 删除确认文案按事实枚举清单：默认只删课堂记录 JSON（内含课后报告、
+    /// 复习记录与追问对话，一并删除），录音/笔记/转写稿保留；
     /// 大小来自后端 recordings_bytes，旧后端缺字段时如实标注“大小未知”。
     private func deleteMessage(for row: SessionRow) -> String {
         let mediaLabel: String
@@ -135,9 +136,9 @@ struct HistoryView: View {
             mediaLabel = "录音（大小未知）"
         }
         if deleteMediaToo {
-            return "将删除：课堂记录 JSON、\(mediaLabel)。\n将保留：笔记、转写稿。删除后无法恢复。"
+            return "将删除：课堂记录 JSON（含课后报告、复习记录与追问对话）、\(mediaLabel)。\n将保留：笔记、转写稿。删除后无法恢复。"
         }
-        return "将删除：课堂记录 JSON。\n将保留：\(mediaLabel)、笔记、转写稿。"
+        return "将删除：课堂记录 JSON（含课后报告、复习记录与追问对话）。\n将保留：\(mediaLabel)、笔记、转写稿。"
     }
 
     private func rowView(_ row: SessionRow) -> some View {
