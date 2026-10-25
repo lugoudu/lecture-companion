@@ -370,6 +370,32 @@ class ReportAPITests(unittest.TestCase):
         self.assertEqual(self.job(accepted['job_id'])['status'], 'done')
         self.assertNotIn('report', self.c._REPORT_PIECE_CACHE)  # 成功清空
 
+    def test_report_cache_evicts_oldest_target_when_over_limit(self):
+        # 失败未重试的归档目标按设计保留缓存常驻内存；目标数超过上限时按插入序
+        # 淘汰最旧键，缓存键数有界（淘汰只损失缓存优化，generate 会重建重算）。
+        limit = self.c._REPORT_PIECE_CACHE_MAX_KEYS
+        self.c.llm_post = lambda *a, **k: (_ for _ in ()).throw(RuntimeError('网络错误'))
+        for index in range(limit + 1):
+            name = '200001%02d-000000' % (index + 1)
+            self.archive(name)
+            _, accepted = self.request('/api/v1/report', {'file': name})
+            self.assertEqual(self.job(accepted['job_id'])['status'], 'error')
+        self.assertEqual(len(self.c._REPORT_PIECE_CACHE), limit)
+        self.assertNotIn('report:20000101-000000', self.c._REPORT_PIECE_CACHE)
+        self.assertIn('report:200001%02d-000000' % (limit + 1), self.c._REPORT_PIECE_CACHE)
+
+    def test_shutdown_clears_piece_cache(self):
+        # _shutdown 成功路径在 exit_ready 前清空缓存，进程退出前释放常驻内存。
+        self.prepare()
+        self.c.llm_post = lambda *a, **k: (_ for _ in ()).throw(RuntimeError('网络错误'))
+        _, accepted = self.request('/api/v1/report', {})
+        self.assertEqual(self.job(accepted['job_id'])['status'], 'error')
+        self.assertIn('report', self.c._REPORT_PIECE_CACHE)
+        _, response = self.request('/api/v1/shutdown', {'summarize': False})
+        self.assertEqual(self.job(response['job_id'])['status'], 'done')
+        self.assertTrue(self.runtime.exit_ready.is_set())
+        self.assertEqual(self.c._REPORT_PIECE_CACHE, {})
+
     def test_job_progress_visible_while_running_and_cleared_after(self):
         # 进度经 on_progress 写进 JOBS[job_id]['progress']（JOBS_LOCK 内），
         # /api/v1/jobs 轮询端原样带出；任务结束后不再有 running 语义的进度残留。

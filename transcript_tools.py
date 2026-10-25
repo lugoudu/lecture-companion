@@ -5,6 +5,9 @@ import uuid
 
 PATHS = ('/line/update', '/line/merge', '/line/undo', '/note', '/note/update', '/note/delete')
 
+# 单段文本（转写行/笔记）的真实契约是字符数；companion 的请求体字节墙由此推导。
+MAX_TEXT_CHARS = 30000
+
 class EditError(ValueError):
     def __init__(self, code, message, status=400):
         super().__init__(message)
@@ -14,8 +17,8 @@ def text_value(body, name='text', empty_code='empty_text'):
     value = body.get(name)
     if not isinstance(value, str) or not value.strip():
         raise EditError(empty_code, '内容不能为空。')
-    if len(value) > 30000:
-        raise EditError('text_too_long', '单段内容不能超过 30000 字。')
+    if len(value) > MAX_TEXT_CHARS:
+        raise EditError('text_too_long', '单段内容不能超过 %d 字。' % MAX_TEXT_CHARS)
     return value.strip()
 
 def history(line, now):
@@ -50,9 +53,13 @@ def action(c, path, body):
                         raise EditError('not_adjacent', '只允许合并编号连续的相邻两段。', 409)
                     if a.get('provisional') or b.get('provisional'):
                         raise EditError('line_provisional', '请等待句末校正完成后再合并。', 409)
-                    history(a, now)
                     overlap = next((n for n in range(min(len(a['text']), len(b['text'])), 3, -1)
                                     if a['text'][-n:] == b['text'][:n]), 0)
+                    # 合并产物受同一单段上限约束；在改动状态前拒绝，避免半截合并。
+                    if len(a['text']) + len(b['text']) - overlap > MAX_TEXT_CHARS:
+                        raise EditError('text_too_long',
+                                        '合并后超过 %d 字上限，请先缩短再合并，或保持分段。' % MAX_TEXT_CHARS)
+                    history(a, now)
                     a['text'] += b['text'][overlap:]
                     a['audio'] = a.get('audio', []) + b.get('audio', [])
                     d['lines'].remove(b)

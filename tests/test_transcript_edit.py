@@ -78,6 +78,19 @@ class TranscriptEditTests(unittest.TestCase):
             self.assertEqual(status,409); self.assertEqual(result['error']['code'],code)
         self.assertEqual(len(self.c.STATE.snapshot()['lines']),3)
 
+    def test_merge_rejects_result_over_single_text_limit(self):
+        # 合并产物受同一单段上限约束（transcript_tools.MAX_TEXT_CHARS）：超限在改动状态前拒绝。
+        self.line('甲'*20000); self.line('乙'*20000)
+        before = copy.deepcopy(self.c.STATE.snapshot())
+        status, result = self.request('/api/v1/line/merge', {'line_ids':[1,2]})
+        self.assertEqual(status,400); self.assertEqual(result['error']['code'],'text_too_long')
+        self.assertEqual(self.c.STATE.snapshot(), before)  # 无半截合并、无 undo 历史污染
+        # 合并产物未超限时行为不变（相邻两段，20000 + 9999 ≤ 30000）。
+        third = self.c.commit_text('丙'*9999)
+        status, result = self.request('/api/v1/line/merge', {'line_ids':[2, third]})
+        self.assertEqual(status,200, result)
+        self.assertEqual(len(result['line']['text']), 29999)
+
     def test_undo_keeps_ten_texts_and_manual_lock(self):
         ident = self.line('0')
         for i in range(12): self.post('line/update', {'line_id':ident,'text':str(i+1)})

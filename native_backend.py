@@ -268,6 +268,8 @@ class BackendRuntime:
                     raise TimeoutError('音频资源尚未释放；后端保持运行，请稍后重试退出。')
             path = c.save_notes() if c.SESSION['started'] else ''
             c.STOP['flag'] = True
+            # 到这里已无运行中的报告任务；释放段级续传缓存再退出，进程不留常驻内存。
+            c._REPORT_PIECE_CACHE.clear()
             self.exit_ready.set()
             return {'note_file': path, 'safe_to_exit': True}
         except Exception as exc:
@@ -422,14 +424,9 @@ def handler_class(runtime):
                     self.success({'sessions': sessions,
                                   'total_bytes': sum(r.get('recordings_bytes', 0) for r in sessions)})
                 elif path == '/api/v1/session':
-                    try:
-                        session = c.load_session(query.get('file', [''])[0])
-                    except ValueError as exc:
-                        # 名字非法仍是 400；缺文件与 POST /report 语义对齐为 404。
-                        if str(exc) == '课堂记录不存在。':
-                            raise APIError('session_not_found', '课堂记录不存在。', 404)
-                        raise
-                    self.success({'session': session})
+                    # SessionMissing 自带 404 session_not_found 语义，与
+                    # /notes.md、/audio、/report 的缺文件语义统一；名字非法仍是 400。
+                    self.success({'session': c.load_session(query.get('file', [''])[0])})
                 elif path == '/api/v1/report':
                     with c.REPORT_LOCK:
                         snap = c.load_session(query['file'][0]) if query.get('file') else c.STATE.snapshot()
@@ -457,6 +454,11 @@ def handler_class(runtime):
                 self.failure(exc)
             except OSError:
                 self.failure(APIError('storage_error', '无法读取记录，请检查数据目录。', 500))
+            except Exception:
+                # 与 do_POST 的 500 语义对齐：未预期异常也回 JSON，不让连接裸断。
+                # stdout 是机器可读的生命周期流；异常栈写 stderr，原生端 backendLog 会收录。
+                traceback.print_exc(file=sys.stderr)
+                self.failure(APIError('internal_error', '读取失败，请检查后端日志。', 500))
 
         def action(self, path, body):
             # The old HTML client uses the same runtime and shutdown semantics.

@@ -279,6 +279,28 @@ class NativeBackendTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 self.c.persist_session(strict=True)
 
+    def test_failed_atomic_write_leaves_no_tmp_residue(self):
+        # 写盘失败（如磁盘满）后不得残留 *.tmp：与 write_report 的清理模式统一。
+        self.c.commit_text('第一句')
+        self.c.SAVE['flag'] = True
+        self.write_session_fixture('20261021-193609-987133', '2026-10-21 19:36', '10:00',
+                                   [{'id': 1, 't': '00:10', 'text': '第一句'}])
+        self.write_session_fixture('20261021-195755-416285', '2026-10-21 19:57', '05:00',
+                                   [{'id': 1, 't': '00:05', 'text': '第二句'}])
+        def boom(_self, _target):
+            raise OSError('disk full')
+        # write_text 抛错时 .tmp 还没创建，无从证明清理；用 replace 失败（.tmp 已落盘）考验 finally。
+        with patch.object(Path, 'replace', boom):
+            self.c.persist_session()  # 非 strict：静默失败
+            with self.assertRaises(OSError):
+                self.c.persist_transcript(strict=True)
+            with self.assertRaises(OSError):
+                self.c.save_notes()
+            with self.assertRaises(OSError):
+                self.c.merge_sessions(['20261021-193609-987133', '20261021-195755-416285'])
+        for folder in ('sessions', 'recordings', 'notes'):
+            self.assertEqual(list((self.root / folder).glob('*.tmp')), [])
+
     def test_shutdown_drains_background_explainer(self):
         released = threading.Event()
         worker = threading.Thread(target=lambda: released.wait(3), daemon=True)
@@ -314,6 +336,50 @@ class NativeBackendTests(unittest.TestCase):
         # “请检查后端日志”必须真的有日志可查：stderr 应收录完整异常栈。
         self.assertIn('Traceback', err.getvalue())
         self.assertIn('RuntimeError: backend boom', err.getvalue())
+
+    def test_get_internal_error_logs_traceback_and_returns_500(self):
+        # do_GET 与 do_POST 对齐：未预期异常返回 JSON 500，不让连接裸断。
+        err = io.StringIO()
+        with patch.object(self.runtime, 'status', side_effect=RuntimeError('state boom')), \
+                contextlib.redirect_stderr(err):
+            code, body = self.request('/api/v1/status')
+        self.assertEqual(code, 500)
+        self.assertEqual(body['error']['code'], 'internal_error')
+        self.assertIn('读取失败，请检查后端日志', body['error']['message'])
+        self.assertIn('Traceback', err.getvalue())
+        self.assertIn('RuntimeError: state boom', err.getvalue())
+
+    def test_request_body_and_text_limits(self):
+        self.c.commit_text('原句')
+        # 30000 字符 ASCII：旧 20000 字节墙下必失败，新墙下必须成功（单段字符上限内）。
+        code, result = self.request('/api/v1/line/update', {'line_id': 1, 'text': 'x' * 30000})
+        self.assertEqual(code, 200, result)
+        self.assertEqual(len(result['line']['text']), 30000)
+        # 6000 汉字同样成功（旧墙按转义字节已会误拒）。
+        code, result = self.request('/api/v1/line/update', {'line_id': 1, 'text': '甲' * 6000})
+        self.assertEqual(code, 200, result)
+        # 超过字节墙：返回明确的 request_too_long 与上限数值，不再是泛化 invalid_request。
+        code, body = self.request('/api/v1/line/update', {'line_id': 1, 'text': '😀' * 40000})
+        self.assertEqual(code, 400)
+        self.assertEqual(body['error']['code'], 'request_too_long')
+        self.assertIn(str(self.c._MAX_BODY_BYTES), body['error']['message'])
+        # 字符契约与字节墙可区分：超 30000 字符（字节墙内）报 text_too_long。
+        code, body = self.request('/api/v1/line/update', {'line_id': 1, 'text': 'x' * 30001})
+        self.assertEqual(code, 400)
+        self.assertEqual(body['error']['code'], 'text_too_long')
+
+    def test_malformed_content_length_is_a_clean_400(self):
+        # Content-Length 非数字不得把 int() 的内部解析信息泄漏给客户端。
+        connection = http.client.HTTPConnection('127.0.0.1', self.server.server_port)
+        try:
+            connection.request('POST', '/api/v1/llm', body=b'{}', headers={'Content-Length': '12ab'})
+            response = connection.getresponse()
+            payload = json.loads(response.read())
+        finally:
+            connection.close()
+        self.assertEqual(response.status, 400)
+        self.assertEqual(payload['error']['code'], 'invalid_request')
+        self.assertEqual(payload['error']['message'], '请求头 Content-Length 无效。')
 
     def reading_fixture(self):
         self.c.STATIC = self.root / 'static'
@@ -459,6 +525,23 @@ class NativeBackendTests(unittest.TestCase):
         code, body = self.request('/api/v1/session?file=../../config')
         self.assertEqual(code, 400)
         self.assertEqual(body['error']['code'], 'invalid_request')
+
+    def test_archive_missing_file_returns_404_across_get_endpoints(self):
+        # 带归档 file 参数的 GET 端点统一 404 session_not_found；名字非法统一 400。
+        for path in ('/api/v1/session?file=20990101-000000-999999',
+                     '/api/v1/notes.md?file=20990101-000000-999999',
+                     '/api/v1/audio?file=20990101-000000-999999&recording=x.wav',
+                     '/api/v1/report?file=20990101-000000-999999'):
+            code, body = self.request(path)
+            self.assertEqual(code, 404, path)
+            self.assertEqual(body['error']['code'], 'session_not_found', path)
+        for path in ('/api/v1/session?file=../../config',
+                     '/api/v1/notes.md?file=../../config',
+                     '/api/v1/audio?file=../../config&recording=x.wav',
+                     '/api/v1/report?file=../../config'):
+            code, body = self.request(path)
+            self.assertEqual(code, 400, path)
+            self.assertEqual(body['error']['code'], 'invalid_request', path)
 
     def test_merge_sessions_creates_new_file_and_keeps_sources(self):
         a = self.write_session_fixture(
