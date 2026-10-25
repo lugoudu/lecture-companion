@@ -2,7 +2,17 @@
 import hashlib
 import json
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
+
+
+def topic_seconds(t):
+    """Timestamp → sort key. 3-digit minutes (100:05) and '未标时' both parse;
+    unattributed entries sort last, everything else by wall-clock order."""
+    match = re.fullmatch(r'(\d+):(\d{2})', str(t).strip())
+    if not match:
+        return float('inf')
+    return int(match.group(1)) * 60 + int(match.group(2))
 
 
 def empty_report():
@@ -64,10 +74,21 @@ def _ask(call, llm, messages):
         return call(llm, messages)
 
 
-def generate(llm, snapshot, call, cache=None):
+def generate(llm, snapshot, call, cache=None, on_progress=None):
     if not snapshot.get('lines'):
         raise ValueError('本节暂无转写，无法生成课后报告。')
     pieces = list(source_chunks(snapshot))
+    if on_progress is not None:
+        on_progress(0, len(pieces))
+    # 段完成计数：三个工作线程并发触发，加锁保证 done 单调不重不漏。
+    done = 0
+    count_lock = threading.Lock()
+
+    def tick():
+        nonlocal done
+        with count_lock:
+            done += 1
+            return done
 
     def map_piece(item):
         index, (source, times) = item
@@ -78,6 +99,8 @@ def generate(llm, snapshot, call, cache=None):
         if cache is not None:
             hit = cache.get(index)
             if isinstance(hit, tuple) and len(hit) == 2 and hit[0] == fingerprint:
+                if on_progress is not None:
+                    on_progress(tick(), len(pieces))
                 return hit[1]
         last = None
         for attempt in range(REPORT_ATTEMPTS):
@@ -91,6 +114,8 @@ def generate(llm, snapshot, call, cache=None):
                 data = _validate(raw, times)
                 if cache is not None:
                     cache[index] = (fingerprint, data)
+                if on_progress is not None:
+                    on_progress(tick(), len(pieces))
                 return data
             except ValueError as exc:
                 last = exc
@@ -153,6 +178,10 @@ def generate(llm, snapshot, call, cache=None):
                 terms[term['term']] = term['definition']
             elif term['definition'] not in terms[term['term']]:
                 terms[term['term']] += '；' + term['definition']
+    # 分段 map 保段内出现顺序；合并后按时间戳全局稳定排序（同刻保持合并前的
+    # 相对顺序，如早段笔记在晚段转写之前；未标时的排尾），编号才与讲解顺序一致。
+    # 排序在合并后做，段级缓存存的是段级模型输出，不受影响。
+    topics.sort(key=lambda topic: topic_seconds(topic['t']))
     title = str(snapshot.get('started_at') or snapshot.get('session_ts') or '')
     out = ['# 课堂报告 · ' + title, '', '## 本讲概览', '', overview_parts[0], '', '## 知识点', '']
     for i, topic in enumerate(topics, 1):
@@ -161,6 +190,7 @@ def generate(llm, snapshot, call, cache=None):
     def cell(value):
         return value.replace('|', '\\|').replace('\n', ' ')
     out.extend('| %s | %s |' % (cell(k), cell(v)) for k, v in terms.items())
+    # 值得回看的位置只取排序后的前 5 条：章节是索引不是复述，全量罗列没有信息增量。
     out.extend(['', '## 值得回看的位置', ''])
-    out.extend('- %s %s' % (t['t'], t['title']) for t in topics)
+    out.extend('- %s %s' % (t['t'], t['title']) for t in topics[:5])
     return '\n'.join(out) + '\n'

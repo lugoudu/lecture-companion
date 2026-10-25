@@ -187,14 +187,22 @@ struct StateDelta: Decodable, Sendable {
     }
 }
 
+/// 分段生成进度（jobs 的可选字段）：报告按 5500 字分段并行，done/total 随段完成
+/// 实时更新。旧后端无该 key，Optional 解码为 nil，不破坏既有轮询。
+struct JobProgress: Decodable, Sendable {
+    var done: Int
+    var total: Int
+}
+
 struct JobStatus: Decodable, Sendable {
     var jobId: String
     var kind: String?
     var status: String
     var result: JSONValue?
     var error: String?
+    var progress: JobProgress?
 
-    enum CodingKeys: String, CodingKey { case jobId = "job_id", kind, status, result, error }
+    enum CodingKeys: String, CodingKey { case jobId = "job_id", kind, status, result, error, progress }
 }
 
 struct SettingsSummary: Decodable, Sendable {

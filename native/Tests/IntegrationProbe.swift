@@ -14,6 +14,7 @@ struct IntegrationProbe {
         _ = NSApplication.shared
         IntegrationProbe().testSameLineRevision()
         IntegrationProbe().testReportTargetIsolation()
+        try IntegrationProbe().testReportProgressDecoding()
         try IntegrationProbe().testSessionsListingDecoding()
         try IntegrationProbe().testRemoveRecordingFamily()
         try IntegrationProbe().testDeleteSessionFilesFailure()
@@ -52,12 +53,18 @@ struct IntegrationProbe {
             report: ReportPayload(markdown: "新的当前课堂报告", status: "done")))
         require(model.report == nil, "live 增量不得写入历史报告目标")
 
-        // 客户端字段：archived 标记、能力门禁、token 强制重推
+        // 客户端字段：archived 标记、能力门禁、token 强制重推、分段进度
         model.report = ReportPayload(markdown: "历史报告", status: "done")
         var payload = model.reportForWeb
         require(payload?.archived == true, "历史目标的 payload 必须带 archived")
         require(payload?.canGenerate == false, "后端未声明能力时历史目标不可生成")
         require((payload?.token ?? 0) > 0, "payload 必须携带递增 token")
+        model.reportProgress = ReportProgress(done: 2, total: 5)
+        payload = model.reportForWeb
+        require(payload?.progress?.done == 2 && payload?.progress?.total == 5,
+                "reportForWeb 必须携带轮询读到的分段进度")
+        model.reportProgress = nil
+        require(model.reportForWeb?.progress == nil, "清空后不得残留进度")
         model.backToHistoryList()
         model.openReport()
         require(model.reportTarget == .live, "返回列表再进报告页必须回到当前课堂目标")
@@ -100,6 +107,31 @@ struct IntegrationProbe {
         require(model.report == nil)
         print("PASS: native report delta, unchanged preservation, session reset")
         print("PASS: native same-ID revision, removals, notes and session reset")
+    }
+
+    /// ②分段进度：jobs 带可选 progress（旧后端缺失时 nil），ReportPayload.progress
+    /// 是客户端字段——服务端载荷缺失时为 nil，编码 nil 时必须整键省略。
+    func testReportProgressDecoding() throws {
+        let withProgress = #"{"job_id":"a","status":"running","progress":{"done":2,"total":5}}"#
+        let job = try JSONDecoder().decode(JobStatus.self, from: Data(withProgress.utf8))
+        require(job.progress?.done == 2 && job.progress?.total == 5, "jobs.progress 必须解码")
+        let legacy = #"{"job_id":"a","status":"running"}"#
+        let legacyJob = try JSONDecoder().decode(JobStatus.self, from: Data(legacy.utf8))
+        require(legacyJob.progress == nil, "旧后端缺 progress 必须解码为 nil")
+        let serverJson = #"{"markdown":"m","status":"error","generated_at":"t","model":"demo"}"#
+        let payload = try JSONDecoder().decode(ReportPayload.self, from: Data(serverJson.utf8))
+        require(payload.progress == nil, "服务端载荷无 progress 时必须为 nil")
+        var clientPayload = payload
+        clientPayload.progress = ReportProgress(done: 1, total: 3)
+        let encoded = try JSONEncoder().encode(clientPayload)
+        let text = String(data: encoded, encoding: .utf8) ?? ""
+        let roundTrip = try JSONDecoder().decode(ReportPayload.self, from: encoded)
+        require(roundTrip.progress?.done == 1 && roundTrip.progress?.total == 3,
+                "进度必须随推送编码往返：\(text)")
+        let bare = try JSONEncoder().encode(payload)
+        require(String(data: bare, encoding: .utf8)!.contains("progress") == false,
+                "progress 为 nil 时编码必须整键省略")
+        print("PASS: report progress decoding (jobs optional / client field / nil omitted)")
     }
 
     /// 录音整理域：sessions 响应对旧后端（缺 recordings_bytes/recordings_count/total_bytes）

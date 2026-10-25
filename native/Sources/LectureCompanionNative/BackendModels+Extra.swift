@@ -148,6 +148,13 @@ struct ReviewMessage: Codable, Hashable, Sendable, Identifiable {
 
 // MARK: - 课后报告
 
+/// 报告分段生成进度。GET /report 不携带它；它由原生端轮询 /jobs 时读到后
+/// 作为客户端字段推给网页（与 archived/canGenerate/token 同类）。
+struct ReportProgress: Codable, Hashable, Sendable {
+    var done: Int = 0
+    var total: Int = 0
+}
+
 struct ReportPayload: Codable, Hashable, Sendable {
     var markdown: String = ""
     var status: String = "idle"
@@ -160,15 +167,17 @@ struct ReportPayload: Codable, Hashable, Sendable {
     var canGenerate: Bool = false
     /// 每次重新加载都递增，用来把相同的状态再推一次（避免网页停留在乐观状态）。
     var token: Int = 0
+    /// 分段进度：仅生成中由原生端填写；服务端载荷缺失时为 nil。
+    var progress: ReportProgress?
 
     enum CodingKeys: String, CodingKey {
-        case markdown, status, model, error, archived, canGenerate, token
+        case markdown, status, model, error, archived, canGenerate, token, progress
         case generatedAt = "generated_at"
     }
 
     init(markdown: String = "", status: String = "idle", generatedAt: String = "",
          model: String = "", error: String = "", archived: Bool = false,
-         canGenerate: Bool = false, token: Int = 0) {
+         canGenerate: Bool = false, token: Int = 0, progress: ReportProgress? = nil) {
         self.markdown = markdown
         self.status = status
         self.generatedAt = generatedAt
@@ -177,6 +186,7 @@ struct ReportPayload: Codable, Hashable, Sendable {
         self.archived = archived
         self.canGenerate = canGenerate
         self.token = token
+        self.progress = progress
     }
 
     /// 服务端只给 markdown/status/generated_at/model/error；
@@ -191,6 +201,7 @@ struct ReportPayload: Codable, Hashable, Sendable {
         archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         canGenerate = try c.decodeIfPresent(Bool.self, forKey: .canGenerate) ?? false
         token = try c.decodeIfPresent(Int.self, forKey: .token) ?? 0
+        progress = try c.decodeIfPresent(ReportProgress.self, forKey: .progress)
     }
 }
 

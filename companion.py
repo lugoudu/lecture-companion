@@ -868,7 +868,7 @@ def add_review(body):
     return r
 
 
-def start_job(kind, fn, key=None):
+def start_job(kind, fn, key=None, job_box=None):
     with JOBS_LOCK:
         for job_id, job in JOBS.items():
             if job['status'] == 'running' and job.get('key') == (key or kind):
@@ -881,6 +881,10 @@ def start_job(kind, fn, key=None):
             if JOBS[old_id]['status'] != 'running':
                 del JOBS[old_id]
         JOBS[job_id] = {'kind': kind, 'key': key or kind, 'status': 'running'}
+        # job_box 在线程启动前补 id：工作线程里的进度回调必然能定位到本任务，
+        # 消除“回调先于赋值”的受理竞态（否则首段 (0,total) 可能被丢弃）。
+        if job_box is not None:
+            job_box['id'] = job_id
     def run():
         try:
             result = fn()
@@ -933,6 +937,23 @@ def update_report(report):
     persist_session(strict=True)
 
 
+def report_progress_writer(job_box):
+    """reporting.generate 的 on_progress 落点：段级进度写进 JOBS[job_id]['progress']。
+
+    始终持 JOBS_LOCK 写入（native_backend /jobs 读取端是 deepcopy 快照）；
+    任务已到 done/error 或 box 未补 id 时静默丢弃，进度只服务 running 展示。
+    """
+    def on_progress(done, total):
+        job_id = job_box.get('id')
+        if not job_id:
+            return
+        with JOBS_LOCK:
+            job = JOBS.get(job_id)
+            if job is not None and job['status'] == 'running':
+                job['progress'] = {'done': done, 'total': total}
+    return on_progress
+
+
 def request_archive_report(name, regenerate=False):
     """Generate from an archive without importing it into the live lesson."""
     if not isinstance(name, str) or not re.fullmatch(r'[0-9-]+', name):
@@ -973,13 +994,15 @@ def request_archive_report(name, regenerate=False):
             raise ValueError('本节暂无转写，无法生成课后报告。')
         llm = copy.deepcopy(LLM_HOLDER['llm'])
         write_report(dict(old, status='running', error=''))
+        job_box = {}
 
         def generate():
             try:
                 if not llm:
                     raise ValueError('请先在设置中配置 AI 助教，然后重试生成报告。')
                 markdown = reporting.generate(llm, snap, call=llm_post,
-                                               cache=_REPORT_PIECE_CACHE.setdefault(key, {}))
+                                               cache=_REPORT_PIECE_CACHE.setdefault(key, {}),
+                                               on_progress=report_progress_writer(job_box))
                 _REPORT_PIECE_CACHE.pop(key, None)
                 report = dict(markdown=markdown, status='done',
                     generated_at=datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
@@ -989,7 +1012,7 @@ def request_archive_report(name, regenerate=False):
             except Exception as exc:
                 write_report(dict(old, status='error', error=str(exc)[:250]))
                 raise
-        return start_job('report', generate, key=key)
+        return start_job('report', generate, key=key, job_box=job_box)
 
 
 def request_report(regenerate=False, file=None):
@@ -1009,12 +1032,14 @@ def request_report(regenerate=False, file=None):
             raise ValueError('本节暂无转写，无法生成课后报告。')
         llm = copy.deepcopy(LLM_HOLDER['llm'])
         update_report(dict(old, status='running', error=''))
+        job_box = {}
         def generate():
             try:
                 if not llm:
                     raise ValueError('请先在设置中配置 AI 助教，然后重试生成报告。')
                 markdown = reporting.generate(llm, snap, call=llm_post,
-                                               cache=_REPORT_PIECE_CACHE.setdefault('report', {}))
+                                               cache=_REPORT_PIECE_CACHE.setdefault('report', {}),
+                                               on_progress=report_progress_writer(job_box))
                 _REPORT_PIECE_CACHE.pop('report', None)
                 report = dict(markdown=markdown, status='done',
                     generated_at=datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
@@ -1029,7 +1054,7 @@ def request_report(regenerate=False, file=None):
                 error = str(exc)[:250]
                 update_report(dict(old, status='error', error=error))
                 raise
-        return start_job('report', generate)
+        return start_job('report', generate, job_box=job_box)
 
 
 def finish_session(asr_timeout=None, summarize=True):

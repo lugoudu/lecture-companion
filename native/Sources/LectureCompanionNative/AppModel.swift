@@ -116,6 +116,8 @@ final class AppModel {
     /// 报告当前状态；探针与视图均直接读写，写入方负责先对齐 reportTarget。
     var report: ReportPayload?
     private(set) var generatingReport = false
+    /// 分段生成进度（轮询 /jobs 读到）：仅 generatingReport 期间非 nil。
+    var reportProgress: ReportProgress?
     private var reportToken = 0
     /// 后端支持给历史课堂生成报告
     private(set) var reportArchiveSupported = false
@@ -834,12 +836,14 @@ final class AppModel {
     }
 
     /// 要推给网页的报告状态；生成中优先显示 running。
-    /// archived/canGenerate/token 是给网页的客户端字段：能力判断、按钮显隐与强制重推都依赖它们。
+    /// archived/canGenerate/progress/token 是给网页的客户端字段：能力判断、
+    /// 按钮显隐、分段进度与强制重推都依赖它们。
     var reportForWeb: ReportPayload? {
         var p = report ?? ReportPayload()
         p.archived = reportTarget.isArchive
         p.canGenerate = canGenerateCurrentReport
         if generatingReport { p.status = "running" }
+        p.progress = reportProgress
         p.token = reportToken
         return p
     }
@@ -894,6 +898,8 @@ final class AppModel {
         // 清空即状态变化：token 递增保证桥接层把重置推给网页，不留 running 残影。
         reportToken += 1
         report = nil
+        // 进度属任务侧瞬时信息，GET /report 不带；旧目标的进度不得串进新载荷。
+        reportProgress = nil
         guard let client else {
             // 没有后端也要清掉陈旧状态，避免角标与白屏残留旧报告。
             return
@@ -935,21 +941,41 @@ final class AppModel {
         reportRequestSeq += 1
         let seq = reportRequestSeq
         generatingReport = true
+        reportProgress = nil
         Task { @MainActor in
             defer { generatingReport = false }
+            var accepted = false
             do {
                 let job = try await client.generateReport(file: target.file)
+                accepted = true
                 // 报告按 5500 字分块、3 线程并行、每块至多 3 次尝试，长课最坏可超过默认 600 秒。
-                _ = try await Self.awaitJob(job.jobId, client: client, timeout: 1800)
+                // awaitJob 是本 @MainActor 类的静态成员，轮询与进度回调都在主 actor 上串行执行。
+                _ = try await Self.awaitJob(job.jobId, client: client, timeout: 1800) { done, total in
+                    guard seq == self.reportRequestSeq, self.reportTarget == target else { return }
+                    self.reportProgress = ReportProgress(done: done, total: total)
+                }
                 let loaded = try await client.report(file: target.file)
                 guard seq == reportRequestSeq, reportTarget == target else { return }
+                reportProgress = nil
                 reportToken += 1
                 report = loaded
             } catch {
                 guard seq == reportRequestSeq, reportTarget == target else { return }
+                // 任务已被后端受理后的失败：后端已把旧正文与 error 状态原子写回，
+                // 重取权威 payload 替代本地拼接。仅采纳终态（error/done/idle）——
+                // awaitJob 超时但任务仍在跑时重取会拿到 running，采纳会让报告页
+                // 永远停在生成中（归档目标更不会自愈），此时维持本地 error 合成。
+                // POST 本身未受理的失败：后端没有写入任何状态，直接本地合成报错，
+                // 不能把未受影响的旧 done 载荷当成功展示。
                 var failed = report ?? ReportPayload()
-                failed.status = "error"
-                failed.error = error.localizedDescription
+                if accepted, let fresh = try? await client.report(file: target.file),
+                   fresh.status == "error" || fresh.status == "done" || fresh.status == "idle" {
+                    failed = fresh
+                } else {
+                    failed.status = "error"
+                    failed.error = error.localizedDescription
+                }
+                reportProgress = nil
                 reportToken += 1
                 report = failed
             }
@@ -1047,8 +1073,11 @@ final class AppModel {
     /// 最坏可远超 600 秒）用 1800；连接测试、追问、退出保持默认。
     /// 瞬时查询错误做最多 3 次退避重试；超时不代表后端停止——任务仍在后台
     /// 运行并可能随后成功，文案须如实说明，可稍后返回查看或手动刷新。
+    /// onProgress（可选）在 running 轮询间收到分段进度（jobs.progress）；
+    /// 本函数是 @MainActor 类的静态成员，回调与轮询同在主 actor 串行执行。
     static func awaitJob(_ id: String, client: BackendClient,
-                         timeout: TimeInterval = 600) async throws -> JobStatus {
+                         timeout: TimeInterval = 600,
+                         onProgress: ((Int, Int) -> Void)? = nil) async throws -> JobStatus {
         let deadline = Date().addingTimeInterval(timeout)
         var pollFailures = 0
         while Date() < deadline {
@@ -1065,6 +1094,9 @@ final class AppModel {
             }
             if job.status == "done" { return job }
             if job.status == "error" { throw BackendFailure(message: job.error ?? "任务失败") }
+            if let onProgress, let progress = job.progress, progress.total > 0 {
+                onProgress(progress.done, progress.total)
+            }
         }
         throw BackendFailure(message: "任务仍在后台处理，可稍后返回查看或手动刷新（已等待 \(Int(timeout)) 秒）。")
     }
