@@ -1142,16 +1142,28 @@ def _session_duration_seconds(snap):
     return max([value for value in candidates if value is not None], default=0.0)
 
 
+class MergeBlocked(ValueError):
+    """合并请求被守卫拦截；带 code/status 供 native_backend.failure 通用映射
+    （companion 层不得反向 import native_backend，故用属性承载而非 APIError）。"""
+
+    def __init__(self, message, code='merge_blocked', status=409):
+        super().__init__(message)
+        self.code, self.status = code, status
+
+
 def merge_sessions(files):
     """把多节历史课堂合并为一个全新会话文件；所有源文件保持原样。
 
     - 源按 started_at 升序拼接（分钟分辨率下再按文件名决胜，顺序稳定）；
-    - lines 全局重编号 1..N，每行带 source（来源文件 stem），行内 audio span
-      附 source_session，供录音回放按来源课堂定位原录音；
+    - lines 全局重编号 1..N，每行带 source（最初来源课堂 stem；嵌套合并时
+      保留最内层，指向真实课堂而非中间合并产物），行内 audio span 附
+      source_session（同样保留最内层），供录音回放按来源课堂定位原录音；
     - t 时间戳按源会话顺序做累计偏移（后续课堂加上前面课堂的总时长）；
     - cards 按归一化术语去重合并 occurrences 并重编 id 1..M；
       notes/reviews 的 line_id 按映射表重定向，无法映射的置空；
     - 丢弃 removed_lines（陈旧行号，归档链路不消费）；report 置 idle。
+    - 正在录制中的当前课堂不得混入合并（其快照会永远落后于实时状态）；
+      崩溃遗留的陈旧历史会话不受此限，可照常合并。
     """
     if (not isinstance(files, list) or len(files) < 2 or len(set(files)) != len(files)
             or not all(isinstance(name, str) and re.fullmatch(r'[0-9-]+', name) for name in files)):
@@ -1164,6 +1176,12 @@ def merge_sessions(files):
             if not path.is_file():
                 raise FileNotFoundError('课堂记录不存在。')
             sources.append((name, json.loads(path.read_text(encoding='utf-8'))))
+        # 守卫只拦当前进程正在录的这节课：文件 stem 等于本会话 session_ts
+        # 且状态尚未收尾（running/paused/starting 等）。其他非 stopped 的历史
+        # 文件（崩溃遗留）没有 API 能转 stopped，若一并拦截将永远无法合并。
+        snap_now = STATE.snapshot()
+        if (snap_now.get('session_ts') or SESSION_TS) in files and snap_now.get('status') not in ('stopped', 'error'):
+            raise MergeBlocked('该课堂尚未结束，请先结束后再合并。', code='lesson_not_finished', status=409)
         sources.sort(key=lambda item: (item[1].get('started_at') or item[0], item[0]))
 
         offsets, id_maps = {}, {}
@@ -1184,10 +1202,12 @@ def merge_sessions(files):
                 if seconds is not None:
                     item['t'] = _t_format(seconds + offset)
                 item['id'] = next_id
-                item['source'] = name
+                # 嵌套合并（合并产物再被合并）时保留最内层来源：中间合并 stem
+                # 不是真实课堂，行 source 与 span source_session 应指向最初课堂。
+                item['source'] = item.get('source') or name
                 for span in item.get('audio', []):
                     span.pop('url', None)
-                    span['source_session'] = name
+                    span['source_session'] = span.get('source_session') or name
                 id_map[line.get('id')] = (next_id, item['t'])
                 lines.append(item)
                 next_id += 1
@@ -1197,7 +1217,9 @@ def merge_sessions(files):
             offset = offsets[name]
             id_map = id_maps[name]
             for card in snap.get('cards', []):
-                key = re.sub(r"\s-+", "", str(card.get('term', '')).lower())
+                # 与课堂内 add_card 同一归一化键（[\s-]+ 去空白与连字符、小写），
+                # 保证跨会话去重口径一致，如 'machine learning' == 'machine-learning'。
+                key = re.sub(r"[\s-]+", "", str(card.get('term', '')).lower())
                 target = by_term.get(key)
                 if target is None:
                     target = copy.deepcopy(card)
@@ -1258,8 +1280,12 @@ def merge_sessions(files):
                   'merged_from': [name for name, _ in sources]}
         path = folder / (stem + '.json')
         temp = path.with_suffix('.tmp')
-        temp.write_text(json.dumps(merged, ensure_ascii=False), encoding='utf-8')
-        temp.replace(path)
+        try:
+            temp.write_text(json.dumps(merged, ensure_ascii=False), encoding='utf-8')
+            temp.replace(path)
+        finally:
+            # 写盘失败（如磁盘满）不留 .tmp 残留，对齐 write_report 的清理模式。
+            temp.unlink(missing_ok=True)
         return {'file': stem}
 
 

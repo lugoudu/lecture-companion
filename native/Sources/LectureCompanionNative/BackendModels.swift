@@ -96,8 +96,10 @@ struct TranscriptLine: Codable, Identifiable, Hashable, Sendable {
     var firstPassText: String?
     var revisions: [LineRevision]?
     var audio: [AudioSpan]?
+    // 合并课堂的行级来源（最初课堂 stem；普通课堂后端不下发，保持 nil）。
+    var source: String?
     enum CodingKeys: String, CodingKey {
-        case id, t, text, locked, provisional, revisions, audio
+        case id, t, text, locked, provisional, revisions, audio, source
         case firstPassText = "first_pass_text"
     }
 }
@@ -105,6 +107,12 @@ struct LineRevision: Codable, Hashable, Sendable { var text: String; var at: Str
 struct AudioSpan: Codable, Hashable, Sendable {
     var file: String; var start: Double; var end: Double
     var approximate: Bool?; var url: String?
+    // 合并课堂 span 的录音来源课堂 stem（回放定位与来源展示的事实来源）。
+    var sourceSession: String?
+    enum CodingKeys: String, CodingKey {
+        case file, start, end, approximate, url
+        case sourceSession = "source_session"
+    }
 }
 struct LessonNote: Codable, Identifiable, Hashable, Sendable {
     var id: String; var lineId: Int?; var text: String

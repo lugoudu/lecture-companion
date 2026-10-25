@@ -160,10 +160,10 @@ HTML 请使用 `src="bridge.js"`、`href="katex/katex.min.css"` 这样的相对�
 
 ## 多课堂合并（多课堂合并域 v1）
 
-- `POST /api/v1/sessions/merge`，JSON `{"files":["<stem1>","<stem2>",…]}`，返回 `{file:"<新stem>"}`。files 必须是 ≥2 个互不相同、匹配 `[0-9-]+` 的会话 stem；类型/数量/格式非法返回 400；任一文件不存在返回 404、`session_not_found`。建议带 Idempotency-Key：同 key 重放返回同一结果，不重复建文件；换 key 再发会再生成一个新合并文件。
+- `POST /api/v1/sessions/merge`，JSON `{"files":["<stem1>","<stem2>",…]}`，返回 `{file:"<新stem>"}`。files 必须是 ≥2 个互不相同、匹配 `[0-9-]+` 的会话 stem；类型/数量/格式非法返回 400；任一文件不存在返回 404、`session_not_found`。files 若包含后端进程**正在进行中**的当前课堂（stem 等于本会话 session_ts 且状态非 stopped/error）返回 409、`lesson_not_finished`，不落产物；崩溃遗留的陈旧非 stopped 历史会话不受此限，可照常合并。建议带 Idempotency-Key：同 key 重放返回同一结果，不重复建文件；换 key 再发会再生成一个新合并文件。
 - **非破坏**：合并只新建 `sessions/<新微秒时间戳stem>.json`（temp+rename 原子写），所有源会话文件保持原样，仍正常出现在 GET /api/v1/sessions 列表并可直接加载。
 - 合并顺序：按 started_at 升序拼接；started_at 只有分钟分辨率，同分钟时按文件名决胜，保证顺序稳定。
-- 行 id 全局重编号 1..N（各行会话内 id 从 1 起，直接拼接必然冲突）。每行附 `source`（来源会话 stem）；笔记 notes、疑问 reviews 的 line_id 按映射表重定向，映射不到的锚点置空（line_id 可空）。
+- 行 id 全局重编号 1..N（各行会话内 id 从 1 起，直接拼接必然冲突）。每行附 `source`（最初来源课堂 stem；嵌套合并——合并产物再被合并——时保留最内层，指向真实课堂而非中间合并 stem）；笔记 notes、疑问 reviews 的 line_id 按映射表重定向，映射不到的锚点置空（line_id 可空）。逐行 audio span 的 `source_session` 同样保留最内层，与 `source` 语义一致，展示来源时优先以此为准。
 - 术语卡 cards 按归一化术语（去空白连字符、小写）去重：同名卡合并为一张，保留首见会话的字段，occurrences 汇聚去重并整体重定向；存活卡片重编 id 1..M，顶层 line_id/t/created_at 一并迁移。
 - 时间戳 t 为课内相对时长，合并按源会话顺序做**累计偏移**（后续课堂加上前面课堂的总时长，取各源 elapsed 与最长行时间戳的较大值），使合并课堂的时间戳整体单调、报告「值得回看的位置」可唯一定位。原会话内的 t 保持相对关系。
 - 新会话带全新 `session_id`、`session_ts`=新 stem、新 `started_at`（合并时刻）、`status='stopped'`；`report` 置 idle、`report_history` 清空、`removed_lines` 丢弃（陈旧行号，归档链路不消费）；顶层附 `merged_from`（按序的来源 stem 列表）。
