@@ -34,6 +34,8 @@ stdout 为逐行 JSON，stderr 为日志，原生端应持续消费两条管道�
 - JSON、UTF-8。API 路径前缀 `/api/v1`。成功响应一般含 `ok:true, api_version:1`；Markdown 下载除外。
 - 错误：`{"ok":false,"api_version":1,"error":{"code":"invalid_state","message":"…"}}`，HTTP 400/403/404/409/500。
 - `on/done/summarize` 必须是真正 JSON boolean。`line_id/card_id` 是正整数，review ID 与 job ID 是字符串。
+- 请求体字节上限 425536 字节，超限返回 400 `request_too_long`。该墙只是滥用防护：真实文本契约是单段内容（转写行、笔记）不超过 30000 字符，超限返回 400 `text_too_long`；`/line/merge` 合并后的文本同样受 30000 字符约束。
+- 带 `file` 参数的归档读取接口（`/api/v1/session`、`/api/v1/notes.md`、`/api/v1/audio`、`/api/v1/report`）在 `file` 是合法 `[0-9-]+` 名但文件不存在时统一返回 404、`session_not_found`；名字非法仍是 400 `invalid_request`。
 - 所有 POST 建议带 `Idempotency-Key: <UUID>`。网络重试同一动作时复用 key，新动作换 key；相同 key 不同路径/内容返回 409。
 - 幂等缓存只保留本进程最近 256 个成功接收的请求，不跨进程、不持久化；不能把很久以前的请求无限重放。
 - job_id 表示任务已接收，必须查询任务状态，不能把 HTTP 200 当成完成。
@@ -50,8 +52,8 @@ stdout 为逐行 JSON，stderr 为日志，原生端应持续消费两条管道�
 | GET /api/v1/settings | 无 | provider、profiles、llm_enabled、save_media、cloud_disabled；不返回密钥 |
 | GET /api/v1/jobs?id=… | job_id | job_id、kind、key、status；完成后 result，失败后 error 字符串 |
 | GET /api/v1/sessions | 无 | sessions 数组：file、started_at、lines 数量、reviews 数量、cards 数量、report 状态（idle/running/done/error，缺省 idle）、session_id、recordings_count（该课录音文件数）、recordings_bytes（该课录音字节数，无录音为 0）；顶层 total_bytes 为全部在档课堂录音字节合计；最近最多 100 条 |
-| GET /api/v1/session?file=… | sessions 返回的 file，不带 .json | session：完整历史课堂。file 是合法 `[0-9-]+` 名但文件不存在时返回 404、`session_not_found`；名字非法仍是 400 `invalid_request` |
-| GET /api/v1/notes.md | 可选 file，省略表示当前课 | UTF-8 Markdown 下载；保存对话框由原生端实现 |
+| GET /api/v1/session?file=… | sessions 返回的 file，不带 .json | session：完整历史课堂。file 是合法 `[0-9-]+` 名但文件不存在时返回 404、`session_not_found`；名字非法仍是 400 `invalid_request`（/notes.md、/audio、/report 同语义，见通用约定） |
+| GET /api/v1/notes.md | 可选 file，省略表示当前课 | UTF-8 Markdown 下载；保存对话框由原生端实现。file 名合法但文件不存在返回 404、`session_not_found` |
 
 ## 增量状态：唯一状态存储
 
@@ -148,22 +150,23 @@ HTML 请使用 `src="bridge.js"`、`href="katex/katex.min.css"` 这样的相对�
 
 - `POST /api/v1/report`，JSON `{"regenerate": false, "file": "20261022-120000"}`，返回 `{job_id}`，通过 jobs 查询进度。`file` 可省略，省略时保持当前课堂行为；传入时只使用对应 `sessions/<file>.json` 的完整 lines、notes、reviews 生成。file 必须是匹配 `[0-9-]+` 的文件 stem（不含 .json），类型或格式非法返回 400；文件不存在返回 404、`session_not_found`（课堂记录不存在。）。
 - `GET /api/v1/settings` 的顶层能力字段 `report_archive: true` 表示支持上述历史课堂生成接口，与 llm_enabled、save_media、cloud_disabled 同级；该字段不代表云模型已配置或允许调用。
-- `GET /api/v1/report?file=...` 返回 `{report}`。省略 file 读取当前课堂；旧归档没有 report 时返回 idle。历史任务受理前先将 report.status=running 原子落盘，GET 能读到运行状态。
+- `GET /api/v1/report?file=...` 返回 `{report}`。省略 file 读取当前课堂；旧归档没有 report 时返回 idle。file 名合法但文件不存在返回 404、`session_not_found`（与 /session 统一）。历史任务受理前先将 report.status=running 原子落盘，GET 能读到运行状态。
 - 同一目标（相同 file，或都省略 file）正在运行时复用同一 job_id，包括 regenerate=true；不同目标独立执行，无全局模型任务队列。已完成且 regenerate=false 返回包含已有 report 的完成任务，不重复调用模型。
 - 历史生成仅写回该文件的 report 与成功替换时的 report_history，不改音频、转写、lines 或当前课堂 STATE。受理使用短临界区防止重复启动；JSON 读改写共享进程内持久化锁，临时文件写完后 rename，模型执行期间不持锁。完成时重新读取文件，保留期间落盘的其他字段；不提供多个后端进程同时写同一数据目录的协调。
 - report 包含 markdown、status（idle/running/done/error）、generated_at、model、error。增量 `/state` 的顶层 report 与 cards 一样：null 不变，对象全量替换；变更会推进 revision。
 - `/finish` 在转写收尾与原文保存之后自动发起报告（summarize=false 跳过云生成；需已配置模型）。报告有独立 job，finish 完成不代表报告完成。未配置模型可用手动请求得到明确 error；--no-llm 拒绝报告请求。
 - 全文按 5500 字符分段，最多 3 个并行模型请求，每段包含原始时间戳；个人笔记、疑问也全部分段处理。分段生成结构化知识点，在本地保留全文并合并同名主题；只有概览再做分层概括。模型错误、非法 JSON 或无法定位的时间戳均视为失败，不保存半份报告。
 - 每个新版本成功生成后，旧正文保留在课堂 JSON 的 report_history 中；失败保留原 report.markdown 与元信息，状态改为 error。没有历史版本切换 UI/API；notes.md 导出保持原有含义。
-- 生成针对请求时的课堂快照；生成期间的后续转写/编辑需重新生成。历史课堂的 POST 生成尚不支持，前端不得把当前课堂生成当成历史课堂重建。
+- 生成针对请求时的课堂快照；生成期间的后续转写/编辑需重新生成。历史课堂的 POST 生成经 `file` 参数支持（见上文），前端以 `report_archive` 能力字段判断可用性，不再存在“历史课堂不能 POST 生成”的限制。
+- 分段生成进度经 jobs 暴露：`GET /api/v1/jobs` 的 `progress: {done, total}` 随段完成实时更新（受理即有 `{done: 0, total: N}`，旧后端无该字段）。进度只存在于任务侧，`GET /api/v1/report` 不带 progress——离开报告页再回来只能退回通用生成文案。
 - 90 分钟课在 60 秒完成尚未实测，不作为超时承诺。网络慢时可离开报告页；退出流程等待已受理任务，超时保持后端运行。历史 running 状态只有在没有对应运行任务时，读取才显示中断 error；重试可重新生成。
 
 ## 多课堂合并（多课堂合并域 v1）
 
-- `POST /api/v1/sessions/merge`，JSON `{"files":["<stem1>","<stem2>",…]}`，返回 `{file:"<新stem>"}`。files 必须是 ≥2 个互不相同、匹配 `[0-9-]+` 的会话 stem；类型/数量/格式非法返回 400；任一文件不存在返回 404、`session_not_found`。建议带 Idempotency-Key：同 key 重放返回同一结果，不重复建文件；换 key 再发会再生成一个新合并文件。
+- `POST /api/v1/sessions/merge`，JSON `{"files":["<stem1>","<stem2>",…]}`，返回 `{file:"<新stem>"}`。files 必须是 ≥2 个互不相同、匹配 `[0-9-]+` 的会话 stem；类型/数量/格式非法返回 400；任一文件不存在返回 404、`session_not_found`。files 若包含后端进程**正在进行中**的当前课堂（stem 等于本会话 session_ts 且状态非 stopped/error）返回 409、`lesson_not_finished`，不落产物；崩溃遗留的陈旧非 stopped 历史会话不受此限，可照常合并。建议带 Idempotency-Key：同 key 重放返回同一结果，不重复建文件；换 key 再发会再生成一个新合并文件。
 - **非破坏**：合并只新建 `sessions/<新微秒时间戳stem>.json`（temp+rename 原子写），所有源会话文件保持原样，仍正常出现在 GET /api/v1/sessions 列表并可直接加载。
 - 合并顺序：按 started_at 升序拼接；started_at 只有分钟分辨率，同分钟时按文件名决胜，保证顺序稳定。
-- 行 id 全局重编号 1..N（各行会话内 id 从 1 起，直接拼接必然冲突）。每行附 `source`（来源会话 stem）；笔记 notes、疑问 reviews 的 line_id 按映射表重定向，映射不到的锚点置空（line_id 可空）。
+- 行 id 全局重编号 1..N（各行会话内 id 从 1 起，直接拼接必然冲突）。每行附 `source`（最初来源课堂 stem；嵌套合并——合并产物再被合并——时保留最内层，指向真实课堂而非中间合并 stem）；笔记 notes、疑问 reviews 的 line_id 按映射表重定向，映射不到的锚点置空（line_id 可空）。逐行 audio span 的 `source_session` 同样保留最内层，与 `source` 语义一致，展示来源时优先以此为准。
 - 术语卡 cards 按归一化术语（去空白连字符、小写）去重：同名卡合并为一张，保留首见会话的字段，occurrences 汇聚去重并整体重定向；存活卡片重编 id 1..M，顶层 line_id/t/created_at 一并迁移。
 - 时间戳 t 为课内相对时长，合并按源会话顺序做**累计偏移**（后续课堂加上前面课堂的总时长，取各源 elapsed 与最长行时间戳的较大值），使合并课堂的时间戳整体单调、报告「值得回看的位置」可唯一定位。原会话内的 t 保持相对关系。
 - 新会话带全新 `session_id`、`session_ts`=新 stem、新 `started_at`（合并时刻）、`status='stopped'`；`report` 置 idle、`report_history` 清空、`removed_lines` 丢弃（陈旧行号，归档链路不消费）；顶层附 `merged_from`（按序的来源 stem 列表）。

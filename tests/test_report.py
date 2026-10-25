@@ -61,6 +61,42 @@ class ReportGenerationTests(unittest.TestCase):
         for keep in ('带对话的疑问', '当前原句', '课堂前文', '卡片解释'):
             self.assertIn(keep, joined)
 
+    def test_topics_sort_by_timestamp_and_highlights_cap_at_five(self):
+        # 转写行 00:00..11:00 按分钟整点排布；笔记显式带 00:30 的时间戳，但 rows
+        # 顺序在全部转写行之后（会进入后面的分段）。未标时的笔记排尾。
+        lines = [{'id': i + 1, 't': '%02d:00' % i, 'text': '知识点%d' % i + '甲' * 700}
+                 for i in range(12)]
+        snap = {'lines': lines,
+                'notes': [{'t': '00:30', 'text': '早于后续转写的笔记知识点'},
+                          {'text': '没有时间戳的笔记'}]}
+        result = reporting.generate({}, snap, fake_map)
+        stamps = re.findall(r'### \d+\. 主题(\d{2,3}:\d{2}|未标时)', result)
+        self.assertIn('00:30', stamps)
+        # 时间戳全局稳定排序：00:30 的笔记知识点必须排在 01:00 的转写知识点之前。
+        self.assertEqual(stamps.index('00:30'), 1)
+        self.assertEqual(stamps, sorted(stamps, key=reporting.topic_seconds),
+                         '知识点标题必须按时间戳升序')
+        self.assertEqual(stamps[-1], '未标时', '未标时的知识点排尾')
+        # “值得回看的位置”只取排序后的前 5 条，且首条是最早的知识点。
+        tail = result.split('## 值得回看的位置', 1)[1]
+        bullets = [line for line in tail.splitlines() if line.startswith('- ')]
+        self.assertLessEqual(len(bullets), 5)
+        self.assertIn('00:00', bullets[0])
+
+    def test_progress_reports_initial_and_every_piece(self):
+        snap = {'lines': [{'id': i + 1, 't': '%02d:00' % i, 'text': '知识点%d' % i + '甲' * 3000}
+                          for i in range(4)]}
+        total = len(list(reporting.source_chunks(snap)))
+        events = []
+        result = reporting.generate({}, snap, fake_map,
+                                    on_progress=lambda done, total_: events.append((done, total_)))
+        self.assertTrue(result)
+        self.assertEqual(events[0], (0, total), '受理后先报 (0, total)')
+        # 三个线程并发完成，回调顺序不保证，但 done 必须恰好各出现一次且以 total 收尾。
+        self.assertEqual(sorted(done for done, _ in events[1:]), list(range(1, total + 1)))
+        self.assertEqual(events[-1], (total, total))
+        self.assertTrue(all(t == total for _, t in events))
+
 
 class ReportResumeTests(unittest.TestCase):
     @staticmethod
@@ -140,7 +176,7 @@ class ReportAPITests(unittest.TestCase):
         path, source = self.archive()
         live = self.c.STATE.snapshot()
         entered, gate = threading.Event(), threading.Event()
-        def generate(llm, snap, call, cache=None):
+        def generate(llm, snap, call, cache=None, on_progress=None):
             self.assertEqual(snap, source)
             entered.set()
             self.assertTrue(gate.wait(3))
@@ -206,7 +242,7 @@ class ReportAPITests(unittest.TestCase):
         entered = [threading.Event() for _ in range(3)]
         gate = threading.Event()
         jobs = []
-        def generate(llm, snap, call, cache=None):
+        def generate(llm, snap, call, cache=None, on_progress=None):
             index = next((i for i, p in enumerate(paths) if p.stem == snap['session_id']), 2)
             entered[index].set()
             if not gate.wait(3):
@@ -333,4 +369,54 @@ class ReportAPITests(unittest.TestCase):
         _, accepted = self.request('/api/v1/report', {'regenerate': True})
         self.assertEqual(self.job(accepted['job_id'])['status'], 'done')
         self.assertNotIn('report', self.c._REPORT_PIECE_CACHE)  # 成功清空
+
+    def test_report_cache_evicts_oldest_target_when_over_limit(self):
+        # 失败未重试的归档目标按设计保留缓存常驻内存；目标数超过上限时按插入序
+        # 淘汰最旧键，缓存键数有界（淘汰只损失缓存优化，generate 会重建重算）。
+        limit = self.c._REPORT_PIECE_CACHE_MAX_KEYS
+        self.c.llm_post = lambda *a, **k: (_ for _ in ()).throw(RuntimeError('网络错误'))
+        for index in range(limit + 1):
+            name = '200001%02d-000000' % (index + 1)
+            self.archive(name)
+            _, accepted = self.request('/api/v1/report', {'file': name})
+            self.assertEqual(self.job(accepted['job_id'])['status'], 'error')
+        self.assertEqual(len(self.c._REPORT_PIECE_CACHE), limit)
+        self.assertNotIn('report:20000101-000000', self.c._REPORT_PIECE_CACHE)
+        self.assertIn('report:200001%02d-000000' % (limit + 1), self.c._REPORT_PIECE_CACHE)
+
+    def test_shutdown_clears_piece_cache(self):
+        # _shutdown 成功路径在 exit_ready 前清空缓存，进程退出前释放常驻内存。
+        self.prepare()
+        self.c.llm_post = lambda *a, **k: (_ for _ in ()).throw(RuntimeError('网络错误'))
+        _, accepted = self.request('/api/v1/report', {})
+        self.assertEqual(self.job(accepted['job_id'])['status'], 'error')
+        self.assertIn('report', self.c._REPORT_PIECE_CACHE)
+        _, response = self.request('/api/v1/shutdown', {'summarize': False})
+        self.assertEqual(self.job(response['job_id'])['status'], 'done')
+        self.assertTrue(self.runtime.exit_ready.is_set())
+        self.assertEqual(self.c._REPORT_PIECE_CACHE, {})
+
+    def test_job_progress_visible_while_running_and_cleared_after(self):
+        # 进度经 on_progress 写进 JOBS[job_id]['progress']（JOBS_LOCK 内），
+        # /api/v1/jobs 轮询端原样带出；任务结束后不再有 running 语义的进度残留。
+        self.prepare()
+        first_call, gate = threading.Event(), threading.Event()
+        def slow(llm, messages, **kwargs):
+            if '仅返回JSON' not in messages[0]['content']:
+                return '本讲概览。'
+            if not first_call.is_set():
+                first_call.set()
+                gate.wait(2)
+            return fake_map(llm, messages, **kwargs)
+        self.c.llm_post = slow
+        _, accepted = self.request('/api/v1/report', {})
+        self.assertTrue(first_call.wait(1))
+        # self.job() 会等到任务非 running，取瞬时进度必须直接轮询 /jobs。
+        _, job = self.request('/api/v1/jobs?id=' + accepted['job_id'])
+        self.assertEqual(job['status'], 'running')
+        self.assertIsInstance(job['progress'], dict)
+        self.assertGreaterEqual(job['progress']['total'], 1)
+        self.assertLessEqual(job['progress']['done'], job['progress']['total'])
+        gate.set()
+        self.assertEqual(self.job(accepted['job_id'])['status'], 'done')
 

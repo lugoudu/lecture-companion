@@ -3,6 +3,15 @@ import Observation
 import AppKit
 import WebKit
 
+/// 阅读页滚动指令：行 id + 递增 nonce。
+/// 同一行的第二次定位（如复习页连续点两次「定位原句」）也必须各自触发滚动，
+/// 只比较行 id 会把第二次误判成“没变”而跳过；SwiftUI 还会把同一同步块内的
+/// 两次赋值合并成一次视图更新（先置 nil 再赋值同样无效），nonce 是唯一可靠信号。
+struct ScrollRequest: Equatable {
+    var lineId: Int
+    var nonce: Int
+}
+
 /// 原生端唯一的状态存储：拥有后端进程、轮询任务和合并后的课堂状态。
 @MainActor
 @Observable
@@ -107,6 +116,8 @@ final class AppModel {
     /// 报告当前状态；探针与视图均直接读写，写入方负责先对齐 reportTarget。
     var report: ReportPayload?
     private(set) var generatingReport = false
+    /// 分段生成进度（轮询 /jobs 读到）：仅 generatingReport 期间非 nil。
+    var reportProgress: ReportProgress?
     private var reportToken = 0
     /// 后端支持给历史课堂生成报告
     private(set) var reportArchiveSupported = false
@@ -141,7 +152,13 @@ final class AppModel {
     }
     var fontScale: Double = 1
     var followToken = 0
-    var scrollTarget: Int?
+    private var nextScrollNonce = 0
+    var scrollTarget: ScrollRequest?
+
+    private func makeScrollRequest(_ lineId: Int) -> ScrollRequest {
+        nextScrollNonce += 1
+        return ScrollRequest(lineId: lineId, nonce: nextScrollNonce)
+    }
 
     /// 从历史课堂"接着上"时，把上一节原文以只读前缀展示
     private(set) var carryOver: [TranscriptLine] = []
@@ -409,7 +426,8 @@ final class AppModel {
     func finishLesson() {
         run { client in
             let job = try await client.finish()
-            let result = try await Self.awaitJob(job.jobId, client: client)
+            // 课后纪要按块串行调用 LLM，每块至多 90 秒，长课最坏可超过默认 600 秒。
+            let result = try await Self.awaitJob(job.jobId, client: client, timeout: 1800)
             if let text = result.result?.stringValue, !text.isEmpty {
                 self.noteFile = text
             }
@@ -595,57 +613,121 @@ final class AppModel {
         saveTitles()
     }
 
-    /// 删除一节历史课堂。默认只删课堂记录 JSON（与既有行为一致）；
-    /// media 为 true 时追加删除 recordings/ 下 lecture-<ts>* 录音家族。
+    /// 删除一节历史课堂。默认只删课堂记录 JSON（内含课后报告、复习记录与追问对话，
+    /// 一并删除）；media 为 true 时追加删除 recordings/ 下 lecture-<ts>* 录音家族。
+    /// 课堂记录 JSON 删除失败：lastError 如实上报，标题/缓存/列表一律不动；
+    /// JSON 已删但录音出现问题：状态按已删收敛，录音问题仍通过 lastError 上报。
+    /// 无论成败都强制刷新一次列表，让磁盘实况回到 UI。
     func deleteSession(_ row: SessionRow, media: Bool = false) {
-        guard let dir = dataDir?.appending(path: "sessions") else { return }
-        // 二次确认后彻底删除，不进废纸篓
-        try? FileManager.default.removeItem(at: dir.appending(path: row.file + ".json"))
-        if media {
-            Self.removeRecordingFamily(ts: row.file, dataDir: dataDir)
+        let result = Self.deleteSessionFiles(ts: row.file, dataDir: dataDir, media: media,
+                                             recordingsBytes: row.recordingsBytes)
+        guard result.jsonDeleted else {
+            lastError = "删除未完成：" + (result.problem ?? "未知原因")
+            loadSessions(force: true)
+            return
         }
+        if let problem = result.problem { lastError = "课堂记录已删除，但" + problem }
         archiveCache.removeValue(forKey: row.file)
         sessionTitles.removeValue(forKey: row.file)
         saveTitles()
         if archiveFile == row.file { backToHistoryList() }
         sessions.removeAll { $0.file == row.file }
-        loadSessions()
+        // 强刷会递增序号，使删除前在飞的列表响应失效，不得把已删行写回。
+        loadSessions(force: true)
+    }
+
+    /// 删除课堂记录 JSON（media 时追加录音家族）。
+    /// 返回 (jsonDeleted, problem)：jsonDeleted 表示记录 JSON 已不在磁盘（删除成功
+    /// 或本就不存在）；problem 是遇到的问题说明，nil = 全部成功。静态方法便于探针
+    /// 用临时目录验证；文件名仅允许数字与连字符，异常名字一律拒绝删除。
+    nonisolated static func deleteSessionFiles(ts: String, dataDir: URL?, media: Bool,
+                                               recordingsBytes: Int?)
+        -> (jsonDeleted: Bool, problem: String?) {
+        let allowed = CharacterSet(charactersIn: "0123456789-")
+        guard !ts.isEmpty, ts.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
+            return (false, "课堂文件名异常，拒绝删除。")
+        }
+        let manager = FileManager.default
+        var problems: [String] = []
+        var jsonDeleted = false
+        if let dir = dataDir?.appending(path: "sessions") {
+            let json = dir.appending(path: ts + ".json")
+            do {
+                try manager.removeItem(at: json)
+                jsonDeleted = true
+            } catch {
+                // 已不存在视同删除成功；真正的权限/IO 失败必须如实上报。
+                if manager.fileExists(atPath: json.path) {
+                    problems.append("课堂记录删除失败：" + error.localizedDescription)
+                } else {
+                    jsonDeleted = true
+                }
+            }
+        } else {
+            problems.append("数据目录未知，无法删除课堂记录。")
+        }
+        if media {
+            let (removed, mediaError) = removeRecordingFamily(ts: ts, dataDir: dataDir)
+            if let mediaError {
+                problems.append("录音删除失败（已删 \(removed) 个）：" + mediaError)
+            } else if removed == 0, let bytes = recordingsBytes, bytes > 0 {
+                // 后端报告有录音，但目录里一个都没删到：如实提示，不假装成功。
+                problems.append("录音未能删除（后端记录约 \(DiskUsageFormat.text(bytes))，目录中未找到可删除的录音文件）")
+            }
+        }
+        return (jsonDeleted, problems.isEmpty ? nil : problems.joined(separator: "；"))
     }
 
     /// 删除 recordings/ 下 lecture-<ts>* 开头的录音文件（含分段）。
     /// ts 只允许数字与连字符（与后端 sessions 文件名规则一致），逐文件存在性检查；
-    /// 返回删除的文件数。静态方法便于探针用临时目录验证。
-    @discardableResult
-    nonisolated static func removeRecordingFamily(ts: String, dataDir: URL?) -> Int {
+    /// 返回（删除的文件数, 首个删除错误）。静态方法便于探针用临时目录验证。
+    nonisolated static func removeRecordingFamily(ts: String, dataDir: URL?) -> (removed: Int, error: String?) {
         let allowed = CharacterSet(charactersIn: "0123456789-")
         guard !ts.isEmpty, ts.unicodeScalars.allSatisfy({ allowed.contains($0) }),
-              let dir = dataDir?.appending(path: "recordings") else { return 0 }
+              let dir = dataDir?.appending(path: "recordings") else { return (0, nil) }
         let manager = FileManager.default
-        guard let names = try? manager.contentsOfDirectory(atPath: dir.path) else { return 0 }
+        guard let names = try? manager.contentsOfDirectory(atPath: dir.path) else { return (0, nil) }
         let prefix = "lecture-" + ts
         var removed = 0
+        var firstError: String?
         for name in names where name.hasPrefix(prefix) {
             let target = dir.appending(path: name)
             if manager.fileExists(atPath: target.path) {
-                try? manager.removeItem(at: target)
-                removed += 1
+                do {
+                    try manager.removeItem(at: target)
+                    removed += 1
+                } catch {
+                    if firstError == nil { firstError = "\(name)：\(error.localizedDescription)" }
+                }
             }
         }
-        return removed
+        return (removed, firstError)
     }
 
-    func loadSessions() {
-        guard let client, !loadingSessions else { return }
+    /// 历史课堂列表加载序号：响应落地前对比，晚到的旧响应一律丢弃，
+    /// 避免把已删除的行写回列表。
+    private var sessionsRequestSeq = 0
+
+    /// force 为 true 时绕过在飞请求守卫（删除课堂后必须强刷一次）；
+    /// 新请求同时递增序号，使此前在飞的响应过期。
+    func loadSessions(force: Bool = false) {
+        guard let client, force || !loadingSessions else { return }
+        sessionsRequestSeq += 1
+        let seq = sessionsRequestSeq
         loadingSessions = true
         Task { @MainActor in
-            defer { loadingSessions = false }
+            defer { if seq == sessionsRequestSeq { loadingSessions = false } }
             do {
                 let listing = try await client.sessions()
+                guard seq == sessionsRequestSeq else { return }
                 sessions = listing.rows
                 sessionsTotalBytes = listing.totalBytes
                 loadTitles()
             }
-            catch { lastError = error.localizedDescription }
+            catch {
+                guard seq == sessionsRequestSeq else { return }
+                lastError = error.localizedDescription
+            }
         }
     }
 
@@ -691,7 +773,7 @@ final class AppModel {
 
     func jump(to lineId: Int) {
         section = isArchive ? .history : .live
-        scrollTarget = lineId
+        scrollTarget = makeScrollRequest(lineId)
     }
 
     func ask(_ question: String) {
@@ -709,7 +791,19 @@ final class AppModel {
     func exportReport() {
         guard let report, !report.markdown.isEmpty else { return }
         let panel = NSSavePanel()
-        let stamp = (archive?.startedAt ?? state.startedAt).prefix(10)
+        // 文件名时间戳必须来自报告目标本身；归档目标尚未加载完成时退回文件名的
+        // 日期段，绝不拿当前课堂的 startedAt 冒充。
+        let stamp: String
+        switch reportTarget {
+        case .live:
+            stamp = String(state.startedAt.prefix(10))
+        case .archive(let file):
+            if let started = archive?.startedAt, !started.isEmpty {
+                stamp = String(started.prefix(10))
+            } else {
+                stamp = String(file.split(separator: "-").first ?? Substring(file))
+            }
+        }
         panel.nameFieldStringValue = "课堂报告-\(stamp).md"
         panel.canCreateDirectories = true
         if panel.runModal() == .OK, let url = panel.url {
@@ -742,12 +836,14 @@ final class AppModel {
     }
 
     /// 要推给网页的报告状态；生成中优先显示 running。
-    /// archived/canGenerate/token 是给网页的客户端字段：能力判断、按钮显隐与强制重推都依赖它们。
+    /// archived/canGenerate/progress/token 是给网页的客户端字段：能力判断、
+    /// 按钮显隐、分段进度与强制重推都依赖它们。
     var reportForWeb: ReportPayload? {
         var p = report ?? ReportPayload()
         p.archived = reportTarget.isArchive
         p.canGenerate = canGenerateCurrentReport
         if generatingReport { p.status = "running" }
+        p.progress = reportProgress
         p.token = reportToken
         return p
     }
@@ -758,13 +854,35 @@ final class AppModel {
         return .live
     }
 
-    /// 直接查看某节历史课堂的报告（不加载整节课正文）。
+    /// 直接查看某节历史课堂的报告。归档正文异步补齐（带序号防过期，成功写入
+    /// archiveCache 与 openArchive 一致），补齐前 isArchive 为 false，
+    /// 报告页 jumpToTime 由守卫兜住，不拿当前课堂转写跨课错配。
     func viewArchivedReport(file: String) {
         clearArchiveContext()
         archiveFile = file
         reportTarget = .archive(file)
         section = .report
         loadReport()
+        // section 的 didSet 已递增 archiveRequestSeq，序号必须在赋值之后捕获。
+        let requestSeq = archiveRequestSeq
+        if let cached = archiveCache[file] {
+            archive = cached
+            return
+        }
+        guard let client else { return }
+        loadingArchive = true
+        Task { @MainActor in
+            defer { if requestSeq == archiveRequestSeq { loadingArchive = false } }
+            do {
+                let detail = try await client.session(file: file)
+                guard requestSeq == archiveRequestSeq else { return }
+                archiveCache[file] = detail
+                archive = detail
+            } catch {
+                guard requestSeq == archiveRequestSeq else { return }
+                lastError = error.localizedDescription
+            }
+        }
     }
 
     /// 从听课/历史页跳到课后报告。
@@ -780,6 +898,8 @@ final class AppModel {
         // 清空即状态变化：token 递增保证桥接层把重置推给网页，不留 running 残影。
         reportToken += 1
         report = nil
+        // 进度属任务侧瞬时信息，GET /report 不带；旧目标的进度不得串进新载荷。
+        reportProgress = nil
         guard let client else {
             // 没有后端也要清掉陈旧状态，避免角标与白屏残留旧报告。
             return
@@ -821,20 +941,41 @@ final class AppModel {
         reportRequestSeq += 1
         let seq = reportRequestSeq
         generatingReport = true
+        reportProgress = nil
         Task { @MainActor in
             defer { generatingReport = false }
+            var accepted = false
             do {
                 let job = try await client.generateReport(file: target.file)
-                _ = try await Self.awaitJob(job.jobId, client: client)
+                accepted = true
+                // 报告按 5500 字分块、3 线程并行、每块至多 3 次尝试，长课最坏可超过默认 600 秒。
+                // awaitJob 是本 @MainActor 类的静态成员，轮询与进度回调都在主 actor 上串行执行。
+                _ = try await Self.awaitJob(job.jobId, client: client, timeout: 1800) { done, total in
+                    guard seq == self.reportRequestSeq, self.reportTarget == target else { return }
+                    self.reportProgress = ReportProgress(done: done, total: total)
+                }
                 let loaded = try await client.report(file: target.file)
                 guard seq == reportRequestSeq, reportTarget == target else { return }
+                reportProgress = nil
                 reportToken += 1
                 report = loaded
             } catch {
                 guard seq == reportRequestSeq, reportTarget == target else { return }
+                // 任务已被后端受理后的失败：后端已把旧正文与 error 状态原子写回，
+                // 重取权威 payload 替代本地拼接。仅采纳终态（error/done/idle）——
+                // awaitJob 超时但任务仍在跑时重取会拿到 running，采纳会让报告页
+                // 永远停在生成中（归档目标更不会自愈），此时维持本地 error 合成。
+                // POST 本身未受理的失败：后端没有写入任何状态，直接本地合成报错，
+                // 不能把未受影响的旧 done 载荷当成功展示。
                 var failed = report ?? ReportPayload()
-                failed.status = "error"
-                failed.error = error.localizedDescription
+                if accepted, let fresh = try? await client.report(file: target.file),
+                   fresh.status == "error" || fresh.status == "done" || fresh.status == "idle" {
+                    failed = fresh
+                } else {
+                    failed.status = "error"
+                    failed.error = error.localizedDescription
+                }
+                reportProgress = nil
                 reportToken += 1
                 report = failed
             }
@@ -846,9 +987,15 @@ final class AppModel {
         case "generateReport": generateReport()
         case "leaveReport": section = isArchive ? .history : .live
         case "jumpToTime":
-            if let t = value, let line = displayLines.first(where: { $0.t == t }) {
-                scrollTarget = line.id
-                section = isArchive ? .history : .live
+            if let t = value {
+                if reportTarget.isArchive && archive == nil {
+                    // 归档正文尚未加载完成（viewArchivedReport 异步补齐的窗口期）：
+                    // 忽略跳转并提示，绝不能拿当前课堂转写冒充归档定位。
+                    lastError = "课堂原文还在加载，请稍后再点击报告中的时间戳。"
+                } else if let line = displayLines.first(where: { $0.t == t }) {
+                    scrollTarget = makeScrollRequest(line.id)
+                    section = isArchive ? .history : .live
+                }
             }
         default: append(log: "报告页意图未处理：\(name)")
         }
@@ -921,15 +1068,37 @@ final class AppModel {
 
     // MARK: 工具
 
-    static func awaitJob(_ id: String, client: BackendClient) async throws -> JobStatus {
-        let deadline = Date().addingTimeInterval(600)
+    /// 轮询任务直到完成。timeout 按任务类型传入：报告生成与课程收尾（后端按
+    /// 5500 字分块、多线程、每块至多 3 次尝试、每次 LLM 调用 90 秒超时，长课
+    /// 最坏可远超 600 秒）用 1800；连接测试、追问、退出保持默认。
+    /// 瞬时查询错误做最多 3 次退避重试；超时不代表后端停止——任务仍在后台
+    /// 运行并可能随后成功，文案须如实说明，可稍后返回查看或手动刷新。
+    /// onProgress（可选）在 running 轮询间收到分段进度（jobs.progress）；
+    /// 本函数是 @MainActor 类的静态成员，回调与轮询同在主 actor 串行执行。
+    static func awaitJob(_ id: String, client: BackendClient,
+                         timeout: TimeInterval = 600,
+                         onProgress: ((Int, Int) -> Void)? = nil) async throws -> JobStatus {
+        let deadline = Date().addingTimeInterval(timeout)
+        var pollFailures = 0
         while Date() < deadline {
             try await Task.sleep(for: .milliseconds(700))
-            let job = try await client.job(id: id)
+            let job: JobStatus
+            do {
+                job = try await client.job(id: id)
+                pollFailures = 0
+            } catch {
+                pollFailures += 1
+                if pollFailures > 3 { throw error }
+                try? await Task.sleep(for: .seconds(Double(pollFailures)))
+                continue
+            }
             if job.status == "done" { return job }
             if job.status == "error" { throw BackendFailure(message: job.error ?? "任务失败") }
+            if let onProgress, let progress = job.progress, progress.total > 0 {
+                onProgress(progress.done, progress.total)
+            }
         }
-        throw BackendFailure(message: "任务超时")
+        throw BackendFailure(message: "任务仍在后台处理，可稍后返回查看或手动刷新（已等待 \(Int(timeout)) 秒）。")
     }
 
     static func resolveProjectRoot() throws -> URL {

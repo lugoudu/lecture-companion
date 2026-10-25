@@ -14,28 +14,38 @@ struct IntegrationProbe {
         _ = NSApplication.shared
         IntegrationProbe().testSameLineRevision()
         IntegrationProbe().testReportTargetIsolation()
+        try IntegrationProbe().testReportProgressDecoding()
         try IntegrationProbe().testSessionsListingDecoding()
         try IntegrationProbe().testRemoveRecordingFamily()
+        try IntegrationProbe().testDeleteSessionFilesFailure()
         try await IntegrationProbe().testDemoSessionIsolationSettingsAndSafeRestart()
         print("PASS: native settings, card ask, archive isolation, graceful restart")
     }
 
     /// LC-004：报告目标隔离——加载、增量、导航都不得把当前课堂与历史课堂的报告串在一起。
+    /// LC-007：归档正文异步补齐期间，jumpToTime 必须被守卫拦下，不得拿当前课堂转写冒充。
     @MainActor
     func testReportTargetIsolation() {
         let model = AppModel()
         require(model.reportTarget == .live, "默认报告目标是当前课堂")
 
-        // 当前课堂增量写入 live 报告
+        // 当前课堂增量写入 live 报告（带一行原文，供 jumpToTime 守卫断言使用）
         model.apply(StateDelta(sessionId: "s1", reset: false, state: BackendState(),
-            lines: [], nextLine: 0, hasMore: false, revision: 1,
+            lines: [TranscriptLine(id: 1, t: "00:01", text: "当前课堂原文")],
+            nextLine: 1, hasMore: false, revision: 1,
             report: ReportPayload(markdown: "当前课堂报告", status: "done")))
         require(model.report?.markdown == "当前课堂报告")
+        require(model.lines.count == 1)
 
         // 历史快捷入口：目标切换且清空旧状态
         model.viewArchivedReport(file: "20261021-193609-987133")
         require(model.reportTarget == .archive("20261021-193609-987133"))
         require(model.report == nil, "进入历史目标必须清空当前课堂报告")
+        // 归档正文未加载（本测试无 client，archive 保持 nil）：
+        // jumpToTime 必须被忽略，绝不能在“当前课堂”的转写里找目标并跳走。
+        model.handleReportIntent("jumpToTime", "00:01")
+        require(model.scrollTarget == nil, "归档未加载时 jumpToTime 必须被忽略")
+        require(model.section == .report, "归档未加载时不得跳去阅读页")
 
         // live 增量不得覆盖历史目标
         model.apply(StateDelta(sessionId: "s1", reset: false, state: BackendState(),
@@ -43,12 +53,18 @@ struct IntegrationProbe {
             report: ReportPayload(markdown: "新的当前课堂报告", status: "done")))
         require(model.report == nil, "live 增量不得写入历史报告目标")
 
-        // 客户端字段：archived 标记、能力门禁、token 强制重推
+        // 客户端字段：archived 标记、能力门禁、token 强制重推、分段进度
         model.report = ReportPayload(markdown: "历史报告", status: "done")
         var payload = model.reportForWeb
         require(payload?.archived == true, "历史目标的 payload 必须带 archived")
         require(payload?.canGenerate == false, "后端未声明能力时历史目标不可生成")
         require((payload?.token ?? 0) > 0, "payload 必须携带递增 token")
+        model.reportProgress = ReportProgress(done: 2, total: 5)
+        payload = model.reportForWeb
+        require(payload?.progress?.done == 2 && payload?.progress?.total == 5,
+                "reportForWeb 必须携带轮询读到的分段进度")
+        model.reportProgress = nil
+        require(model.reportForWeb?.progress == nil, "清空后不得残留进度")
         model.backToHistoryList()
         model.openReport()
         require(model.reportTarget == .live, "返回列表再进报告页必须回到当前课堂目标")
@@ -93,6 +109,31 @@ struct IntegrationProbe {
         print("PASS: native same-ID revision, removals, notes and session reset")
     }
 
+    /// ②分段进度：jobs 带可选 progress（旧后端缺失时 nil），ReportPayload.progress
+    /// 是客户端字段——服务端载荷缺失时为 nil，编码 nil 时必须整键省略。
+    func testReportProgressDecoding() throws {
+        let withProgress = #"{"job_id":"a","status":"running","progress":{"done":2,"total":5}}"#
+        let job = try JSONDecoder().decode(JobStatus.self, from: Data(withProgress.utf8))
+        require(job.progress?.done == 2 && job.progress?.total == 5, "jobs.progress 必须解码")
+        let legacy = #"{"job_id":"a","status":"running"}"#
+        let legacyJob = try JSONDecoder().decode(JobStatus.self, from: Data(legacy.utf8))
+        require(legacyJob.progress == nil, "旧后端缺 progress 必须解码为 nil")
+        let serverJson = #"{"markdown":"m","status":"error","generated_at":"t","model":"demo"}"#
+        let payload = try JSONDecoder().decode(ReportPayload.self, from: Data(serverJson.utf8))
+        require(payload.progress == nil, "服务端载荷无 progress 时必须为 nil")
+        var clientPayload = payload
+        clientPayload.progress = ReportProgress(done: 1, total: 3)
+        let encoded = try JSONEncoder().encode(clientPayload)
+        let text = String(data: encoded, encoding: .utf8) ?? ""
+        let roundTrip = try JSONDecoder().decode(ReportPayload.self, from: encoded)
+        require(roundTrip.progress?.done == 1 && roundTrip.progress?.total == 3,
+                "进度必须随推送编码往返：\(text)")
+        let bare = try JSONEncoder().encode(payload)
+        require(String(data: bare, encoding: .utf8)!.contains("progress") == false,
+                "progress 为 nil 时编码必须整键省略")
+        print("PASS: report progress decoding (jobs optional / client field / nil omitted)")
+    }
+
     /// 录音整理域：sessions 响应对旧后端（缺 recordings_bytes/recordings_count/total_bytes）
     /// 与新后端都必须解码成功——Optional 字段缺失时得 nil，绝不能让整个历史列表解码失败。
     /// 多课堂合并域：cards/report 是新字段，旧后端缺失时按默认值（0 / "idle"）解码。
@@ -117,7 +158,7 @@ struct IntegrationProbe {
     }
 
     /// 录音整理域：removeRecordingFamily 只删 lecture-<ts>* 家族，逐文件存在性检查，
-    /// 不动其它课、转写稿，非法 ts 一律不删。
+    /// 不动其它课、转写稿，非法 ts 一律不删；单文件删除失败要如实返回错误。
     func testRemoveRecordingFamily() throws {
         let tmp = FileManager.default.temporaryDirectory
             .appending(path: "lc-probe-\(UUID().uuidString)")
@@ -131,15 +172,58 @@ struct IntegrationProbe {
             try Data([0x00]).write(to: recordings.appending(path: name))
         }
         let removed = AppModel.removeRecordingFamily(ts: ts, dataDir: tmp)
-        require(removed == 2, "应只删除该课的两段 wav")
+        require(removed.removed == 2, "应只删除该课的两段 wav")
+        require(removed.error == nil, "正常删除不得报错")
         let left = try FileManager.default.contentsOfDirectory(atPath: recordings.path).sorted()
         require(left == ["lecture-20261020-150532-055240-part001.wav", "transcript-\(ts).md"],
                 "转写稿与其它课必须保留")
-        require(AppModel.removeRecordingFamily(ts: "../sessions/x", dataDir: tmp) == 0,
-                "非法 ts 不得删除任何文件")
-        require(AppModel.removeRecordingFamily(ts: "", dataDir: tmp) == 0)
-        require(AppModel.removeRecordingFamily(ts: ts, dataDir: nil) == 0)
+        let blocked = AppModel.removeRecordingFamily(ts: "../sessions/x", dataDir: tmp)
+        require(blocked.removed == 0 && blocked.error == nil, "非法 ts 不得删除任何文件")
+        require(AppModel.removeRecordingFamily(ts: "", dataDir: tmp).removed == 0)
+        require(AppModel.removeRecordingFamily(ts: ts, dataDir: nil).removed == 0)
         print("PASS: removeRecordingFamily scoped deletion")
+    }
+
+    /// LC-007：删除失败必须如实上报（不吞错误、不假装成功），且“后端报告有录音
+    /// 却一个都删不到”不得静默；非法文件名一律拒绝。
+    func testDeleteSessionFilesFailure() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appending(path: "lc-probe-del-\(UUID().uuidString)")
+        let sessions = tmp.appending(path: "sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sessions.path)
+            try? FileManager.default.removeItem(at: tmp)
+        }
+        let ts = "20261020-150532-055240"
+        let json = sessions.appending(path: ts + ".json")
+        try Data(#"{"lines":[]}"#.utf8).write(to: json)
+        // 只读 sessions 目录：removeItem 必然失败
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: sessions.path)
+        let blocked = AppModel.deleteSessionFiles(ts: ts, dataDir: tmp, media: false, recordingsBytes: nil)
+        require(!blocked.jsonDeleted, "删除失败不得声称记录已删")
+        require(blocked.problem?.contains("课堂记录删除失败") == true,
+                "删除失败必须返回问题说明：\(blocked.problem ?? "nil")")
+        require(FileManager.default.fileExists(atPath: json.path), "失败时文件必须还在")
+        // 恢复可写后正常删除
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sessions.path)
+        let ok = AppModel.deleteSessionFiles(ts: ts, dataDir: tmp, media: false, recordingsBytes: nil)
+        require(ok.jsonDeleted && ok.problem == nil, "正常删除必须成功且无问题")
+        require(!FileManager.default.fileExists(atPath: json.path))
+        // 后端报告有录音但目录里没有匹配文件：media 路径必须提示，不得假装成功
+        let ts2 = "20261020-160000-111111"
+        try Data(#"{"lines":[]}"#.utf8).write(to: sessions.appending(path: ts2 + ".json"))
+        let mediaProblem = AppModel.deleteSessionFiles(ts: ts2, dataDir: tmp, media: true,
+                                                       recordingsBytes: 40_038_444)
+        require(mediaProblem.jsonDeleted, "JSON 删除与录音提示相互独立：JSON 已删即已删")
+        require(mediaProblem.problem?.contains("录音未能删除") == true,
+                "有录音却删不到必须提示：\(mediaProblem.problem ?? "nil")")
+        // 非法文件名一律拒绝
+        let illegal = AppModel.deleteSessionFiles(ts: "../escape", dataDir: tmp, media: false,
+                                                  recordingsBytes: nil)
+        require(!illegal.jsonDeleted && illegal.problem?.contains("拒绝删除") == true,
+                "非法文件名必须拒绝删除：\(illegal.problem ?? "nil")")
+        print("PASS: deleteSessionFiles reports failures honestly")
     }
 
     @MainActor
@@ -253,6 +337,7 @@ struct IntegrationProbe {
             model.openArchive(row)
             require(model.isArchive && model.showsReading)
             require(model.displayNotes.first?.text == "理解补充")
+            let oldArchiveT = model.displayLines.first?.t
             let count = model.reviews.count
             model.mark(lineId: 2)
             model.handle(intent: "ask", lineId: nil, cardId: card.id)
@@ -261,7 +346,54 @@ struct IntegrationProbe {
             require(model.tutorTarget == nil)
             model.jump(to: 1)
             require(model.isArchive)
+            // 同一行连续两次定位：nonce 必须递增，阅读层才能每次都重新滚动。
+            let firstScroll = model.scrollTarget
+            model.jump(to: 1)
+            require(model.scrollTarget?.lineId == 1 && model.scrollTarget != firstScroll,
+                    "同一行重复定位必须生成新的滚动指令")
 
+            // —— 同一后端内的 LC-007 回归：超时分支文案、viewArchivedReport
+            //    补齐归档上下文、重复定位 nonce、删除历史课堂与过期列表防护。
+            //    （demo 后端每个进程独占临时数据目录，重启后旧课堂不在新目录里，
+            //    跨进程双课堂断言在这里不可行；跨课守卫由 testReportTargetIsolation 覆盖。）
+
+            // 超时分支：真实 demo 报告任务 + 零超时 → 立即命中超时文案
+            // （不等待、不轮询；后台任务不受影响，仍会完成）。
+            let reportJob = try await client.generateReport()
+            do {
+                _ = try await AppModel.awaitJob(reportJob.jobId, client: client, timeout: 0)
+                preconditionFailure("零超时必须直接抛出超时错误")
+            } catch let failure as BackendFailure {
+                require(failure.message.contains("仍在后台处理"),
+                        "超时文案必须说明任务仍在后台：\(failure.message)")
+            }
+            // 同一任务随后应正常完成：超时只是放弃等待，不是任务失败。
+            // （必须等完再删课堂——报告收尾会 persist_session 重建 JSON。）
+            _ = try await AppModel.awaitJob(reportJob.jobId, client: client)
+
+            // viewArchivedReport：归档上下文补齐后，报告时间戳跳转必须留在历史阅读页
+            // （旧实现 archive 为 nil，会跳回当前课堂阅读页）。
+            model.viewArchivedReport(file: row.file)
+            try await waitUntil { model.isArchive && !model.loadingArchive }
+            require(model.reportTarget == .archive(row.file))
+            require(model.reportForWeb?.archived == true)
+            model.handleReportIntent("jumpToTime", oldArchiveT)
+            require(model.section == .history && model.isArchive && model.scrollTarget != nil,
+                    "归档上下文内报告时间戳必须跳到归档阅读页")
+            model.handleReportIntent("leaveReport", nil)
+            require(model.section == .history && model.isArchive && model.showsReading,
+                    "归档报告页离开后必须回到归档阅读页")
+
+            // 删除历史课堂：本地移除后强制刷新；此前在飞的 listing 不得把已删行写回。
+            model.loadSessions() // 故意留一条在飞列表请求
+            model.deleteSession(row, media: false)
+            try await waitUntil { !model.loadingSessions }
+            try await Task.sleep(for: .milliseconds(400))
+            require(!model.sessions.contains { $0.file == row.file },
+                    "已删除的课堂不得出现在历史列表")
+            require(model.lastError == nil)
+
+            // 优雅重启路径保持原有覆盖：新课堂 = 结束旧进程 + 拉起新进程。
             let oldSession = model.sessionID
             model.closeArchive()
             model.startNewLesson()

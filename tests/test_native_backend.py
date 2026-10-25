@@ -279,6 +279,28 @@ class NativeBackendTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 self.c.persist_session(strict=True)
 
+    def test_failed_atomic_write_leaves_no_tmp_residue(self):
+        # 写盘失败（如磁盘满）后不得残留 *.tmp：与 write_report 的清理模式统一。
+        self.c.commit_text('第一句')
+        self.c.SAVE['flag'] = True
+        self.write_session_fixture('20261021-193609-987133', '2026-10-21 19:36', '10:00',
+                                   [{'id': 1, 't': '00:10', 'text': '第一句'}])
+        self.write_session_fixture('20261021-195755-416285', '2026-10-21 19:57', '05:00',
+                                   [{'id': 1, 't': '00:05', 'text': '第二句'}])
+        def boom(_self, _target):
+            raise OSError('disk full')
+        # write_text 抛错时 .tmp 还没创建，无从证明清理；用 replace 失败（.tmp 已落盘）考验 finally。
+        with patch.object(Path, 'replace', boom):
+            self.c.persist_session()  # 非 strict：静默失败
+            with self.assertRaises(OSError):
+                self.c.persist_transcript(strict=True)
+            with self.assertRaises(OSError):
+                self.c.save_notes()
+            with self.assertRaises(OSError):
+                self.c.merge_sessions(['20261021-193609-987133', '20261021-195755-416285'])
+        for folder in ('sessions', 'recordings', 'notes'):
+            self.assertEqual(list((self.root / folder).glob('*.tmp')), [])
+
     def test_shutdown_drains_background_explainer(self):
         released = threading.Event()
         worker = threading.Thread(target=lambda: released.wait(3), daemon=True)
@@ -314,6 +336,50 @@ class NativeBackendTests(unittest.TestCase):
         # “请检查后端日志”必须真的有日志可查：stderr 应收录完整异常栈。
         self.assertIn('Traceback', err.getvalue())
         self.assertIn('RuntimeError: backend boom', err.getvalue())
+
+    def test_get_internal_error_logs_traceback_and_returns_500(self):
+        # do_GET 与 do_POST 对齐：未预期异常返回 JSON 500，不让连接裸断。
+        err = io.StringIO()
+        with patch.object(self.runtime, 'status', side_effect=RuntimeError('state boom')), \
+                contextlib.redirect_stderr(err):
+            code, body = self.request('/api/v1/status')
+        self.assertEqual(code, 500)
+        self.assertEqual(body['error']['code'], 'internal_error')
+        self.assertIn('读取失败，请检查后端日志', body['error']['message'])
+        self.assertIn('Traceback', err.getvalue())
+        self.assertIn('RuntimeError: state boom', err.getvalue())
+
+    def test_request_body_and_text_limits(self):
+        self.c.commit_text('原句')
+        # 30000 字符 ASCII：旧 20000 字节墙下必失败，新墙下必须成功（单段字符上限内）。
+        code, result = self.request('/api/v1/line/update', {'line_id': 1, 'text': 'x' * 30000})
+        self.assertEqual(code, 200, result)
+        self.assertEqual(len(result['line']['text']), 30000)
+        # 6000 汉字同样成功（旧墙按转义字节已会误拒）。
+        code, result = self.request('/api/v1/line/update', {'line_id': 1, 'text': '甲' * 6000})
+        self.assertEqual(code, 200, result)
+        # 超过字节墙：返回明确的 request_too_long 与上限数值，不再是泛化 invalid_request。
+        code, body = self.request('/api/v1/line/update', {'line_id': 1, 'text': '😀' * 40000})
+        self.assertEqual(code, 400)
+        self.assertEqual(body['error']['code'], 'request_too_long')
+        self.assertIn(str(self.c._MAX_BODY_BYTES), body['error']['message'])
+        # 字符契约与字节墙可区分：超 30000 字符（字节墙内）报 text_too_long。
+        code, body = self.request('/api/v1/line/update', {'line_id': 1, 'text': 'x' * 30001})
+        self.assertEqual(code, 400)
+        self.assertEqual(body['error']['code'], 'text_too_long')
+
+    def test_malformed_content_length_is_a_clean_400(self):
+        # Content-Length 非数字不得把 int() 的内部解析信息泄漏给客户端。
+        connection = http.client.HTTPConnection('127.0.0.1', self.server.server_port)
+        try:
+            connection.request('POST', '/api/v1/llm', body=b'{}', headers={'Content-Length': '12ab'})
+            response = connection.getresponse()
+            payload = json.loads(response.read())
+        finally:
+            connection.close()
+        self.assertEqual(response.status, 400)
+        self.assertEqual(payload['error']['code'], 'invalid_request')
+        self.assertEqual(payload['error']['message'], '请求头 Content-Length 无效。')
 
     def reading_fixture(self):
         self.c.STATIC = self.root / 'static'
@@ -417,10 +483,10 @@ class NativeBackendTests(unittest.TestCase):
         self.assertTrue(all('recordings_bytes' in row for row in legacy))
 
     def write_session_fixture(self, ts, started_at, elapsed, lines, cards=None,
-                              reviews=None, notes=None, report=None):
+                              reviews=None, notes=None, report=None, status='stopped'):
         sessions = self.root / 'sessions'
         sessions.mkdir(parents=True, exist_ok=True)
-        data = {'status': 'stopped', 'started_at': started_at, 'elapsed': elapsed,
+        data = {'status': status, 'started_at': started_at, 'elapsed': elapsed,
                 'lines': lines, 'cards': cards or [], 'reviews': reviews or [],
                 'notes': notes or [], 'removed_lines': [{'id': 99, 'revision': 1}],
                 'session_id': 'sid-' + ts, 'session_ts': ts,
@@ -459,6 +525,23 @@ class NativeBackendTests(unittest.TestCase):
         code, body = self.request('/api/v1/session?file=../../config')
         self.assertEqual(code, 400)
         self.assertEqual(body['error']['code'], 'invalid_request')
+
+    def test_archive_missing_file_returns_404_across_get_endpoints(self):
+        # 带归档 file 参数的 GET 端点统一 404 session_not_found；名字非法统一 400。
+        for path in ('/api/v1/session?file=20990101-000000-999999',
+                     '/api/v1/notes.md?file=20990101-000000-999999',
+                     '/api/v1/audio?file=20990101-000000-999999&recording=x.wav',
+                     '/api/v1/report?file=20990101-000000-999999'):
+            code, body = self.request(path)
+            self.assertEqual(code, 404, path)
+            self.assertEqual(body['error']['code'], 'session_not_found', path)
+        for path in ('/api/v1/session?file=../../config',
+                     '/api/v1/notes.md?file=../../config',
+                     '/api/v1/audio?file=../../config&recording=x.wav',
+                     '/api/v1/report?file=../../config'):
+            code, body = self.request(path)
+            self.assertEqual(code, 400, path)
+            self.assertEqual(body['error']['code'], 'invalid_request', path)
 
     def test_merge_sessions_creates_new_file_and_keeps_sources(self):
         a = self.write_session_fixture(
@@ -604,6 +687,128 @@ class NativeBackendTests(unittest.TestCase):
         code, body = self.request('/api/v1/audio?recording=lecture-%s-part001.wav&file=%s' % (ts_a, name))
         self.assertEqual(code, 404)
         self.assertEqual(body['error']['code'], 'audio_not_found')
+
+    def test_repeated_merge_keeps_innermost_source_and_audio(self):
+        # 嵌套合并（合并产物再被合并）：行 source 与 span source_session 必须
+        # 保留最内层来源课堂 A，录音回放不得指向中间合并 stem（否则 url 消失）。
+        ts_a = '20261021-193609-987133'
+        ts_b = '20261021-195755-416285'
+        ts_c = '20261022-080000-000000'
+        recordings = self.root / 'recordings'
+        recordings.mkdir(parents=True)
+        (recordings / ('lecture-%s-part001.wav' % ts_a)).write_bytes(b'RIFF-fixture')
+        self.write_session_fixture(ts_a, '2026-10-21 19:36', '10:00',
+            [{'id': 1, 't': '00:10', 'text': 'A第一句',
+              'audio': [{'file': 'lecture-%s-part001.wav' % ts_a, 'start': 0.0,
+                         'end': 1.0, 'approximate': False}]}])
+        self.write_session_fixture(ts_b, '2026-10-21 19:57', '05:00',
+            [{'id': 1, 't': '00:05', 'text': 'B第一句'}])
+        self.write_session_fixture(ts_c, '2026-10-22 08:00', '01:00',
+            [{'id': 1, 't': '00:05', 'text': 'C第一句'}])
+        _, first = self.request('/api/v1/sessions/merge', {'files': [ts_a, ts_b]},
+                                key='merge-nested-1')
+        merged1 = first['file']
+        self.assertTrue((self.root / 'sessions' / (merged1 + '.json')).is_file())
+        _, second = self.request('/api/v1/sessions/merge', {'files': [merged1, ts_c]},
+                                 key='merge-nested-2')
+        merged2 = second['file']
+        _, response = self.request('/api/v1/session?file=' + merged2)
+        session = response['session']
+        # merged_from 仍记录直接来源，按 started_at 排序（C 早于现在生成的 merged1）。
+        self.assertEqual(session['merged_from'], [ts_c, merged1])
+        # C 行来源指向真实课堂 C；A 行跨两层嵌套仍保留最内层来源与回放。
+        self.assertEqual(session['lines'][0]['source'], ts_c)
+        line_a = session['lines'][1]
+        self.assertEqual(line_a['source'], ts_a)          # 不是 merged1
+        span = line_a['audio'][0]
+        self.assertEqual(span['source_session'], ts_a)
+        self.assertIn('recording=lecture-%s-part001.wav' % ts_a, span['url'])
+        self.assertIn('file=' + merged2, span['url'])
+        self.assertEqual(session['lines'][2]['source'], ts_b)
+        code, audio = self.request('/api/v1/audio?recording=lecture-%s-part001.wav&file=%s'
+                                   % (ts_a, merged2))
+        self.assertEqual(code, 200)
+        self.assertEqual(audio, 'RIFF-fixture')
+
+    def test_merge_rejects_in_progress_current_session(self):
+        # 正在录制的当前课堂不得混入合并：其快照会永远落后于实时状态。
+        self.start_demo()
+        current = self.c.SESSION_TS
+        self.write_session_fixture('20261021-193609-987133', '2026-10-21 19:36', '10:00',
+                                   [{'id': 1, 't': '00:10', 'text': '历史课'}])
+        before = sorted(p.name for p in (self.root / 'sessions').glob('*.json'))
+        code, body = self.request('/api/v1/sessions/merge',
+                                  {'files': [current, '20261021-193609-987133']},
+                                  key='merge-live')
+        self.assertEqual(code, 409)
+        self.assertEqual(body['error']['code'], 'lesson_not_finished')
+        self.assertIn('尚未结束', body['error']['message'])
+        # 拦截后不落任何产物（无新 json、无 .tmp 残留）。
+        self.assertEqual(sorted(p.name for p in (self.root / 'sessions').glob('*.json')), before)
+        self.assertEqual(list((self.root / 'sessions').glob('*.tmp')), [])
+        # 不含当前课堂的历史合并不受守卫影响。
+        self.write_session_fixture('20261022-080000-000000', '2026-10-22 08:00', '01:00',
+                                   [{'id': 1, 't': '00:05', 'text': '另一节'}])
+        code, body = self.request('/api/v1/sessions/merge',
+                                  {'files': ['20261021-193609-987133', '20261022-080000-000000']},
+                                  key='merge-live-2')
+        self.assertEqual(code, 200)
+
+    def test_merge_allows_stale_running_history_session(self):
+        # 崩溃遗留的陈旧 running 历史会话（stem ≠ 当前 session_ts）仍可合并：
+        # 系统没有任何 API 能把历史会话转为 stopped，一并拦截将使其永远无法合并。
+        self.write_session_fixture('20261021-193609-987133', '2026-10-21 19:36', '10:00',
+                                   [{'id': 1, 't': '00:10', 'text': '崩溃遗留'}],
+                                   status='running')
+        self.write_session_fixture('20261021-195755-416285', '2026-10-21 19:57', '05:00',
+                                   [{'id': 1, 't': '00:05', 'text': '正常历史课'}])
+        code, body = self.request('/api/v1/sessions/merge',
+                                  {'files': ['20261021-193609-987133', '20261021-195755-416285']},
+                                  key='merge-stale')
+        self.assertEqual(code, 200)
+        _, response = self.request('/api/v1/session?file=' + body['file'])
+        self.assertEqual(len(response['session']['lines']), 2)
+
+    def test_merge_allows_current_session_after_finish(self):
+        # 当前课堂 finish（status → stopped）之后，其文件可照常参与合并。
+        self.start_demo()
+        current = self.c.SESSION_TS
+        self.write_session_fixture('20261021-195755-416285', '2026-10-21 19:57', '05:00',
+                                   [{'id': 1, 't': '00:05', 'text': '历史课'}])
+        _, result = self.request('/api/v1/finish', {'summarize': False})
+        self.assertEqual(self.job(result['job_id'])['status'], 'done')
+        code, body = self.request('/api/v1/sessions/merge',
+                                  {'files': [current, '20261021-195755-416285']},
+                                  key='merge-finished')
+        self.assertEqual(code, 200)
+        _, response = self.request('/api/v1/session?file=' + body['file'])
+        session = response['session']
+        # 按 started_at 排序：10-21 的历史课在前，刚结束的当前课在后。
+        self.assertEqual(session['merged_from'], ['20261021-195755-416285', current])
+
+    def test_merge_dedupes_cross_session_term_variants(self):
+        # 跨会话术语归一化键必须与课堂内 add_card 一致（[\s-]+ 去空白与连字符）：
+        # 'machine learning' 与 'machine-learning' 去重为一张卡。
+        self.write_session_fixture('20261021-193609-987133', '2026-10-21 19:36', '10:00',
+            [{'id': 1, 't': '00:10', 'text': '讲 machine learning'}],
+            cards=[{'id': 1, 'term': 'machine learning', 'cat': '基础', 'ex': '首次解释', 'why': '',
+                    'src': 'glossary', 't': '00:10', 'created_at': '00:10', 'line_id': 1,
+                    'occurrences': [{'line_id': 1, 't': '00:10'}], 'context': ''}])
+        self.write_session_fixture('20261021-195755-416285', '2026-10-21 19:57', '05:00',
+            [{'id': 1, 't': '00:05', 'text': '复习 machine-learning'}],
+            cards=[{'id': 1, 'term': 'machine-learning', 'cat': '基础', 'ex': '后来又解释', 'why': '',
+                    'src': 'glossary', 't': '00:05', 'created_at': '00:05', 'line_id': 1,
+                    'occurrences': [{'line_id': 1, 't': '00:05'}], 'context': ''}])
+        code, body = self.request('/api/v1/sessions/merge',
+                                  {'files': ['20261021-193609-987133', '20261021-195755-416285']},
+                                  key='merge-term')
+        self.assertEqual(code, 200)
+        _, response = self.request('/api/v1/session?file=' + body['file'])
+        cards = response['session']['cards']
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]['term'], 'machine learning')  # 保留首见会话字段
+        self.assertEqual(cards[0]['occurrences'],
+                         [{'line_id': 1, 't': '00:10'}, {'line_id': 2, 't': '10:05'}])
 
     def test_legacy_web_and_api_remain_available(self):
         self.assertEqual(self.request('/')[0], 200)

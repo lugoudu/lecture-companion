@@ -14,13 +14,18 @@
     meta: document.getElementById('docMeta'),
     idle: document.getElementById('stateIdle'),
     running: document.getElementById('stateRunning'),
+    runningProgress: document.getElementById('runningProgress'),
     error: document.getElementById('stateError'),
     errorText: document.getElementById('errorText'),
+    prevLink: document.getElementById('prevLink'),
+    backLink: document.getElementById('backLink'),
     doc: document.getElementById('doc'),
     toast: document.getElementById('toast')
   };
 
   var toastTimer = null;
+  // 错误态的两个视图：'error'（提示 + 重试）或 'doc'（上次成功正文）。
+  var errorView = 'error';
 
   function post(payload) {
     if (bridge) { try { bridge.postMessage(payload); return; } catch (e) { console.warn(e); } }
@@ -139,6 +144,10 @@
   function setReport(report) {
     report = report || {};
     var status = report.status || (report.markdown ? 'done' : 'idle');
+    errorView = 'error'; // 新载荷一律从错误提示视图进入，切换只在同一错误态内有效
+    // backLink 位于两个状态块之外，任何非错误态都必须显式收起，
+    // 否则“错误正文视图 → running/done”会把它残留在页面上。
+    el.backLink.hidden = true;
     if (status === 'done' && report.markdown) {
       var meta = [];
       if (report.generated_at) meta.push('生成于 ' + report.generated_at);
@@ -152,13 +161,38 @@
       show('done');
       return;
     }
-    if (status === 'running') { show('running'); return; }
+    if (status === 'running') {
+      // 分段进度由原生轮询 /jobs 透传（progress.done/total）；旧后端或刚受理时
+      // 没有 progress，退回通用文案。GET /report 不带进度，离开再回来同样是通用文案。
+      // awaitJob 串行轮询（700ms），progress 按到达顺序展示即可。
+      var pr = report.progress;
+      el.runningProgress.textContent = (pr && pr.total > 0)
+        ? '已完成 ' + pr.done + '/' + pr.total + ' 段，长课堂需要一两分钟。'
+        : '按知识点分段归纳，长课堂需要一两分钟。';
+      show('running');
+      return;
+    }
     if (status === 'error') {
       el.errorText.textContent = report.error || '未知错误';
       // 重试按钮与生成按钮同一能力判断，避免 error 态沿用上一目标的权限。
       var retryCanGen = !report.archived || !!report.canGenerate;
       document.getElementById('retryBtn').hidden = !retryCanGen;
-      show('error');
+      // 失败时后端保留了上次成功的正文（live/归档两路径都保留）：渲染出来供切换，
+      // 没有上次正文（首次生成即失败）就不给入口。
+      var prev = report.markdown && String(report.markdown).trim();
+      el.prevLink.hidden = !prev;
+      if (prev) {
+        var prevMeta = [];
+        if (report.generated_at) prevMeta.push('生成于 ' + report.generated_at);
+        if (report.model) prevMeta.push(report.model);
+        el.meta.textContent = prevMeta.join(' · ');
+        try {
+          el.doc.innerHTML = render(report.markdown);
+        } catch (err) {
+          el.doc.innerHTML = '<p style="color:#a8523c">渲染失败：' + esc(String(err)) + '</p>';
+        }
+      }
+      showErrorView('error');
       return;
     }
     // 历史课堂：后端支持生成就给按钮，否则说明只读
@@ -171,6 +205,17 @@
       canGen ? '根据这节课的转写稿整理知识点，生成后可在此阅读。'
              : '历史课堂的报告只能查看，不能重新生成。';
     show('idle');
+  }
+
+  // 错误态视图切换：提示（重试）与上次正文之间来回，链接随所在视图换文案。
+  function showErrorView(view) {
+    errorView = view;
+    var hasDoc = view === 'doc' && !!el.doc.innerHTML;
+    el.error.hidden = view !== 'error';
+    el.doc.hidden = !hasDoc;
+    el.head.hidden = !hasDoc;
+    el.backLink.hidden = !hasDoc;
+    el.prevLink.textContent = view === 'error' ? '查看上次报告' : '返回错误提示';
   }
 
   // 时间戳点击 → 让原生跳到原文
@@ -190,6 +235,9 @@
   document.getElementById('runningLeave').addEventListener('click', function () {
     post({ type: 'intent', name: 'leaveReport' });
   });
+  // 错误态：在错误提示与上次成功正文之间切换
+  el.prevLink.addEventListener('click', function () { showErrorView('doc'); });
+  el.backLink.addEventListener('click', function () { showErrorView('error'); });
 
   window.LC = {
     setReport: setReport,
@@ -235,9 +283,12 @@
     var archived = q.has('archived');
     var canGen = q.has('cangen');
     setTimeout(function () {
-      if (state === 'running') setReport({ status: 'running' });
+      if (state === 'running') {
+        var p = q.has('progress') ? q.get('progress').split('/') : null;
+        setReport({ status: 'running', progress: p ? { done: +p[0], total: +p[1] } : undefined });
+      }
       else if (state === 'idle') setReport({ status: 'idle', archived: archived, canGenerate: archived ? canGen : true });
-      else if (state === 'error') setReport({ status: 'error', error: '模型调用超时，请重试' });
+      else if (state === 'error') setReport({ status: 'error', error: '模型调用超时，请重试', markdown: demo, generated_at: '2026-10-23 11:02', model: 'deepseek-flash' });
       else if (archived) setReport({ status: 'idle', archived: true });
       else setReport({ status: 'done', markdown: demo, generated_at: '2026-10-23 11:02', model: 'deepseek-flash' });
     }, 250);

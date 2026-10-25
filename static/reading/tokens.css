@@ -1,0 +1,38 @@
+/* 课堂伴侣 · 阅读页与报告页共享的主题变量（单一来源）
+   两页此前各自定义 :root/[data-theme=dark] 且数值漂移（--ink-2、--accent-soft），
+   现统一从这里取色；页面 CSS 只写排版，不再定义颜色变量。
+
+   命名归一：规范名是 --mark/--mark-soft（阅读页沿用）；
+   报告页沿用旧名 --accent/--accent-soft，这里以别名导出，两套名指向同一颜色。
+   --hair-strong/--note-bg/--line-height 目前只有阅读页引用，随主题一并维护。 */
+
+:root {
+  color-scheme: light;
+  --paper: #ffffff;
+  --ink: #1c211e;
+  --ink-2: #4d5752;
+  --muted: #828b85;
+  --hair: rgba(28, 44, 34, .10);
+  --hair-strong: rgba(28, 44, 34, .16);
+  --mark: #2f6d52;
+  --mark-soft: rgba(47, 109, 82, .08);
+  --note-bg: #f6f7f6;
+  --font-scale: 1;
+  --line-height: 1.9;
+  /* 报告页别名（值随 --mark 走，不再单独漂移） */
+  --accent: var(--mark);
+  --accent-soft: var(--mark-soft);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #14171a;
+  --ink: #eceef0;
+  --ink-2: #c2c8c4;
+  --muted: #8b948e;
+  --hair: rgba(255, 255, 255, .10);
+  --hair-strong: rgba(255, 255, 255, .16);
+  --mark: #7fbd9e;
+  --mark-soft: rgba(127, 189, 158, .12);
+  --note-bg: rgba(255, 255, 255, .05);
+}

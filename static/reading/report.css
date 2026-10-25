@@ -1,28 +1,6 @@
 /* 课后报告 · 单栏长文阅读
-   与阅读页同一套排版语言：白底、系统字体、克制层级。 */
-
-:root {
-  color-scheme: light;
-  --paper: #ffffff;
-  --ink: #1c211e;
-  --ink-2: #46504a;
-  --muted: #828b85;
-  --hair: rgba(28, 44, 34, .10);
-  --accent: #2f6d52;
-  --accent-soft: rgba(47, 109, 82, .10);
-  --font-scale: 1;
-}
-
-[data-theme="dark"] {
-  color-scheme: dark;
-  --paper: #14171a;
-  --ink: #eceef0;
-  --ink-2: #c6ccc8;
-  --muted: #8b948e;
-  --hair: rgba(255, 255, 255, .10);
-  --accent: #7fbd9e;
-  --accent-soft: rgba(127, 189, 158, .14);
-}
+   与阅读页同一套排版语言：白底、系统字体、克制层级。
+   主题变量统一来自 tokens.css，本文件不再定义颜色。 */
 
 * { box-sizing: border-box; }
 
@@ -229,6 +207,13 @@ button { font: inherit; }
   cursor: default;
 }
 .link:hover { color: var(--accent); }
+
+/* 错误态查看上次正文时，正文上方的返回入口 */
+.back-link {
+  display: block;
+  margin: 0 auto 20px;
+  font-size: 12.5px;
+}
 
 button:focus-visible {
   outline: 2px solid var(--accent);

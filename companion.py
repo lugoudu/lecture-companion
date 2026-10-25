@@ -31,6 +31,7 @@ import uuid
 from urllib.parse import urlparse, parse_qs
 import learning
 import reporting
+import transcript_tools
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -64,6 +65,22 @@ JOBS_LOCK = threading.Lock()
 # 同一目标并发生成已被运行中 job 复用串行化；失败重试沿用缓存，成功后清空。
 # 单键 get/set 在 GIL 下原子，工作线程各写各的索引键，无需额外锁。
 _REPORT_PIECE_CACHE = {}
+# 失败未重试的目标会保留缓存常驻内存，键数超过上限时按插入序淘汰最旧键。
+_REPORT_PIECE_CACHE_MAX_KEYS = 8
+
+
+def _report_piece_cache(target):
+    """取目标的段级续传缓存；键数超上限时淘汰最旧键。
+
+    淘汰只损失缓存优化：正在运行的目标若被淘汰，reporting.generate 会
+    重建空缓存并重算已完成段，结果正确性不受影响。
+    """
+    cache = _REPORT_PIECE_CACHE.get(target)
+    if cache is None:
+        while len(_REPORT_PIECE_CACHE) >= _REPORT_PIECE_CACHE_MAX_KEYS:
+            _REPORT_PIECE_CACHE.pop(next(iter(_REPORT_PIECE_CACHE)))
+        cache = _REPORT_PIECE_CACHE[target] = {}
+    return cache
 
 
 def data_root():
@@ -250,6 +267,16 @@ class CardBox:
         return True
 
 
+def atomic_write_text(path, text):
+    """temp 写入 + rename 原子替换；写盘失败时清理 .tmp，不留半截文件。"""
+    temp = path.with_suffix('.tmp')
+    try:
+        temp.write_text(text, encoding='utf-8')
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def persist_session(strict=False):
     try:
         with PERSIST_LOCK:
@@ -258,10 +285,7 @@ def persist_session(strict=False):
                 snap["elapsed"] = fmt_elapsed()
             folder = data_root() / "sessions"
             folder.mkdir(exist_ok=True)
-            path = folder / (SESSION_TS + ".json")
-            temp = path.with_suffix(".tmp")
-            temp.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
-            temp.replace(path)
+            atomic_write_text(folder / (SESSION_TS + ".json"), json.dumps(snap, ensure_ascii=False))
     except OSError:
         STATE.update(note="学习记录保存失败，请检查磁盘空间与目录权限。")
         if strict:
@@ -276,10 +300,7 @@ def persist_transcript(strict=False):
             snap = STATE.snapshot()
             body = ["# 课堂转写稿 · %s\n" % datetime.now().strftime("%Y-%m-%d %H:%M")]
             body += ["**[%s]** %s\n" % (line['t'], line['text']) for line in snap['lines']]
-            path = transcript_path()
-            temp = path.with_suffix('.tmp')
-            temp.write_text("\n".join(body), encoding='utf-8')
-            temp.replace(path)
+            atomic_write_text(transcript_path(), "\n".join(body))
     except OSError:
         if strict: raise
 
@@ -829,9 +850,7 @@ def save_notes():
     with PERSIST_LOCK:
         NOTES_DIR.mkdir(exist_ok=True)
         path = NOTES_DIR / ('notes-%s.md' % SESSION_TS)
-        temp = path.with_suffix('.tmp')
-        temp.write_text(build_notes_markdown(), encoding='utf-8')
-        temp.replace(path)
+        atomic_write_text(path, build_notes_markdown())
         STATE.update(note_file=str(path))
     persist_session(strict=True)
     return str(path)
@@ -868,7 +887,7 @@ def add_review(body):
     return r
 
 
-def start_job(kind, fn, key=None):
+def start_job(kind, fn, key=None, job_box=None):
     with JOBS_LOCK:
         for job_id, job in JOBS.items():
             if job['status'] == 'running' and job.get('key') == (key or kind):
@@ -881,6 +900,10 @@ def start_job(kind, fn, key=None):
             if JOBS[old_id]['status'] != 'running':
                 del JOBS[old_id]
         JOBS[job_id] = {'kind': kind, 'key': key or kind, 'status': 'running'}
+        # job_box 在线程启动前补 id：工作线程里的进度回调必然能定位到本任务，
+        # 消除“回调先于赋值”的受理竞态（否则首段 (0,total) 可能被丢弃）。
+        if job_box is not None:
+            job_box['id'] = job_id
     def run():
         try:
             result = fn()
@@ -933,6 +956,23 @@ def update_report(report):
     persist_session(strict=True)
 
 
+def report_progress_writer(job_box):
+    """reporting.generate 的 on_progress 落点：段级进度写进 JOBS[job_id]['progress']。
+
+    始终持 JOBS_LOCK 写入（native_backend /jobs 读取端是 deepcopy 快照）；
+    任务已到 done/error 或 box 未补 id 时静默丢弃，进度只服务 running 展示。
+    """
+    def on_progress(done, total):
+        job_id = job_box.get('id')
+        if not job_id:
+            return
+        with JOBS_LOCK:
+            job = JOBS.get(job_id)
+            if job is not None and job['status'] == 'running':
+                job['progress'] = {'done': done, 'total': total}
+    return on_progress
+
+
 def request_archive_report(name, regenerate=False):
     """Generate from an archive without importing it into the live lesson."""
     if not isinstance(name, str) or not re.fullmatch(r'[0-9-]+', name):
@@ -949,12 +989,7 @@ def request_archive_report(name, regenerate=False):
             if previous and previous.get('markdown'):
                 saved.setdefault('report_history', []).append(
                     dict(copy.deepcopy(previous), status='done', error=''))
-            temp = path.with_suffix('.tmp')
-            try:
-                temp.write_text(json.dumps(saved, ensure_ascii=False), encoding='utf-8')
-                temp.replace(path)
-            finally:
-                temp.unlink(missing_ok=True)
+            atomic_write_text(path, json.dumps(saved, ensure_ascii=False))
 
     with REPORT_LOCK:
         # Missing files must fail even when a job for that name is still present.
@@ -973,13 +1008,15 @@ def request_archive_report(name, regenerate=False):
             raise ValueError('本节暂无转写，无法生成课后报告。')
         llm = copy.deepcopy(LLM_HOLDER['llm'])
         write_report(dict(old, status='running', error=''))
+        job_box = {}
 
         def generate():
             try:
                 if not llm:
                     raise ValueError('请先在设置中配置 AI 助教，然后重试生成报告。')
                 markdown = reporting.generate(llm, snap, call=llm_post,
-                                               cache=_REPORT_PIECE_CACHE.setdefault(key, {}))
+                                               cache=_report_piece_cache(key),
+                                               on_progress=report_progress_writer(job_box))
                 _REPORT_PIECE_CACHE.pop(key, None)
                 report = dict(markdown=markdown, status='done',
                     generated_at=datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
@@ -989,7 +1026,7 @@ def request_archive_report(name, regenerate=False):
             except Exception as exc:
                 write_report(dict(old, status='error', error=str(exc)[:250]))
                 raise
-        return start_job('report', generate, key=key)
+        return start_job('report', generate, key=key, job_box=job_box)
 
 
 def request_report(regenerate=False, file=None):
@@ -1009,12 +1046,14 @@ def request_report(regenerate=False, file=None):
             raise ValueError('本节暂无转写，无法生成课后报告。')
         llm = copy.deepcopy(LLM_HOLDER['llm'])
         update_report(dict(old, status='running', error=''))
+        job_box = {}
         def generate():
             try:
                 if not llm:
                     raise ValueError('请先在设置中配置 AI 助教，然后重试生成报告。')
                 markdown = reporting.generate(llm, snap, call=llm_post,
-                                               cache=_REPORT_PIECE_CACHE.setdefault('report', {}))
+                                               cache=_report_piece_cache('report'),
+                                               on_progress=report_progress_writer(job_box))
                 _REPORT_PIECE_CACHE.pop('report', None)
                 report = dict(markdown=markdown, status='done',
                     generated_at=datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
@@ -1029,7 +1068,7 @@ def request_report(regenerate=False, file=None):
                 error = str(exc)[:250]
                 update_report(dict(old, status='error', error=error))
                 raise
-        return start_job('report', generate)
+        return start_job('report', generate, job_box=job_box)
 
 
 def finish_session(asr_timeout=None, summarize=True):
@@ -1109,12 +1148,22 @@ def _recording_usage(rec_dir, ts):
     return {'recordings_count': len(files), 'recordings_bytes': total}
 
 
+class SessionMissing(ValueError):
+    """归档课堂文件缺失；带 code/status 供 native_backend.failure 直接映射为
+    404 session_not_found（companion 层不得反向 import native_backend，
+    故用属性承载，与 MergeBlocked 同法）。名字非法仍用普通 ValueError。"""
+
+    def __init__(self, message='课堂记录不存在。'):
+        super().__init__(message)
+        self.code, self.status = 'session_not_found', 404
+
+
 def load_session(name):
     if not re.fullmatch(r'[0-9-]+', name):
         raise ValueError('无效的课堂记录。')
     p = data_root() / 'sessions' / (name + '.json')
     if not p.is_file():
-        raise ValueError('课堂记录不存在。')
+        raise SessionMissing('课堂记录不存在。')
     from recording_access import enrich
     snap = json.loads(p.read_text(encoding='utf-8'))
     snap.setdefault('session_ts', name)
@@ -1142,16 +1191,28 @@ def _session_duration_seconds(snap):
     return max([value for value in candidates if value is not None], default=0.0)
 
 
+class MergeBlocked(ValueError):
+    """合并请求被守卫拦截；带 code/status 供 native_backend.failure 通用映射
+    （companion 层不得反向 import native_backend，故用属性承载而非 APIError）。"""
+
+    def __init__(self, message, code='merge_blocked', status=409):
+        super().__init__(message)
+        self.code, self.status = code, status
+
+
 def merge_sessions(files):
     """把多节历史课堂合并为一个全新会话文件；所有源文件保持原样。
 
     - 源按 started_at 升序拼接（分钟分辨率下再按文件名决胜，顺序稳定）；
-    - lines 全局重编号 1..N，每行带 source（来源文件 stem），行内 audio span
-      附 source_session，供录音回放按来源课堂定位原录音；
+    - lines 全局重编号 1..N，每行带 source（最初来源课堂 stem；嵌套合并时
+      保留最内层，指向真实课堂而非中间合并产物），行内 audio span 附
+      source_session（同样保留最内层），供录音回放按来源课堂定位原录音；
     - t 时间戳按源会话顺序做累计偏移（后续课堂加上前面课堂的总时长）；
     - cards 按归一化术语去重合并 occurrences 并重编 id 1..M；
       notes/reviews 的 line_id 按映射表重定向，无法映射的置空；
     - 丢弃 removed_lines（陈旧行号，归档链路不消费）；report 置 idle。
+    - 正在录制中的当前课堂不得混入合并（其快照会永远落后于实时状态）；
+      崩溃遗留的陈旧历史会话不受此限，可照常合并。
     """
     if (not isinstance(files, list) or len(files) < 2 or len(set(files)) != len(files)
             or not all(isinstance(name, str) and re.fullmatch(r'[0-9-]+', name) for name in files)):
@@ -1164,6 +1225,12 @@ def merge_sessions(files):
             if not path.is_file():
                 raise FileNotFoundError('课堂记录不存在。')
             sources.append((name, json.loads(path.read_text(encoding='utf-8'))))
+        # 守卫只拦当前进程正在录的这节课：文件 stem 等于本会话 session_ts
+        # 且状态尚未收尾（running/paused/starting 等）。其他非 stopped 的历史
+        # 文件（崩溃遗留）没有 API 能转 stopped，若一并拦截将永远无法合并。
+        snap_now = STATE.snapshot()
+        if (snap_now.get('session_ts') or SESSION_TS) in files and snap_now.get('status') not in ('stopped', 'error'):
+            raise MergeBlocked('该课堂尚未结束，请先结束后再合并。', code='lesson_not_finished', status=409)
         sources.sort(key=lambda item: (item[1].get('started_at') or item[0], item[0]))
 
         offsets, id_maps = {}, {}
@@ -1184,10 +1251,12 @@ def merge_sessions(files):
                 if seconds is not None:
                     item['t'] = _t_format(seconds + offset)
                 item['id'] = next_id
-                item['source'] = name
+                # 嵌套合并（合并产物再被合并）时保留最内层来源：中间合并 stem
+                # 不是真实课堂，行 source 与 span source_session 应指向最初课堂。
+                item['source'] = item.get('source') or name
                 for span in item.get('audio', []):
                     span.pop('url', None)
-                    span['source_session'] = name
+                    span['source_session'] = span.get('source_session') or name
                 id_map[line.get('id')] = (next_id, item['t'])
                 lines.append(item)
                 next_id += 1
@@ -1197,7 +1266,9 @@ def merge_sessions(files):
             offset = offsets[name]
             id_map = id_maps[name]
             for card in snap.get('cards', []):
-                key = re.sub(r"\s-+", "", str(card.get('term', '')).lower())
+                # 与课堂内 add_card 同一归一化键（[\s-]+ 去空白与连字符、小写），
+                # 保证跨会话去重口径一致，如 'machine learning' == 'machine-learning'。
+                key = re.sub(r"[\s-]+", "", str(card.get('term', '')).lower())
                 target = by_term.get(key)
                 if target is None:
                     target = copy.deepcopy(card)
@@ -1257,10 +1328,23 @@ def merge_sessions(files):
                   'summary_status': 'idle', 'summary_error': '', 'note_file': '',
                   'merged_from': [name for name, _ in sources]}
         path = folder / (stem + '.json')
-        temp = path.with_suffix('.tmp')
-        temp.write_text(json.dumps(merged, ensure_ascii=False), encoding='utf-8')
-        temp.replace(path)
+        # atomic_write_text：写盘失败（如磁盘满）不留 .tmp 残留。
+        atomic_write_text(path, json.dumps(merged, ensure_ascii=False))
         return {'file': stem}
+
+
+# 请求体字节墙：只是滥用防护，不是文本契约——真实上限是单段 30000 字符
+# （transcript_tools.MAX_TEXT_CHARS）。按 JSON \uD83D\uDE00 形式的最坏转义
+# （非 BMP 代理对每字 12 字节）加 64KB 结构余量推导，保证合法载荷不会被误拒。
+_MAX_BODY_BYTES = transcript_tools.MAX_TEXT_CHARS * 12 + 65536
+
+
+class RequestTooLong(ValueError):
+    """请求体超过字节上限；带 code/status 供 native_backend.failure 映射。"""
+
+    def __init__(self, message):
+        super().__init__(message)
+        self.code, self.status = 'request_too_long', 400
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1320,9 +1404,15 @@ class Handler(BaseHTTPRequestHandler):
             self.json({'error': '无法读取所请求的记录。'}, 400)
 
     def _read_json(self):
-        n = int(self.headers.get('Content-Length') or 0)
-        if n < 0 or n > 20000:
-            raise ValueError('请求过长。')
+        raw = (self.headers.get('Content-Length') or '0').strip()
+        try:
+            n = int(raw)
+        except ValueError:
+            raise ValueError('请求头 Content-Length 无效。')
+        if n < 0:
+            raise ValueError('请求头 Content-Length 无效。')
+        if n > _MAX_BODY_BYTES:
+            raise RequestTooLong('请求体超过上限 %d 字节。' % _MAX_BODY_BYTES)
         body = json.loads(self.rfile.read(n).decode()) if n else {}
         if not isinstance(body, dict):
             raise ValueError('请求格式不正确。')

@@ -1,34 +1,7 @@
 /* 课堂伴侣 · 阅读页
    纯阅读内容：白底、无玻璃、无渐变、无装饰彩条。
-   玻璃与大面积背景只属于原生导航层，这里保持最高的文字对比度。 */
-
-:root {
-  color-scheme: light;
-  --paper: #ffffff;
-  --ink: #1c211e;
-  --ink-2: #4d5752;
-  --muted: #828b85;
-  --hair: rgba(28, 44, 34, .10);
-  --hair-strong: rgba(28, 44, 34, .16);
-  --mark: #2f6d52;
-  --mark-soft: rgba(47, 109, 82, .08);
-  --note-bg: #f6f7f6;
-  --font-scale: 1;
-  --line-height: 1.9;
-}
-
-[data-theme="dark"] {
-  color-scheme: dark;
-  --paper: #14171a;
-  --ink: #eceef0;
-  --ink-2: #c2c8c4;
-  --muted: #8b948e;
-  --hair: rgba(255, 255, 255, .10);
-  --hair-strong: rgba(255, 255, 255, .16);
-  --mark: #7fbd9e;
-  --mark-soft: rgba(127, 189, 158, .12);
-  --note-bg: rgba(255, 255, 255, .05);
-}
+   玻璃与大面积背景只属于原生导航层，这里保持最高的文字对比度。
+   主题变量统一来自 tokens.css（与报告页共享单一来源），本文件不再定义颜色。 */
 
 * { box-sizing: border-box; }
 
