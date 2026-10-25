@@ -201,8 +201,57 @@ struct IntegrationProbe {
             try await waitUntil { model.lessonFinished && !model.busy }
             model.loadSessions()
             try await waitUntil { !model.sessions.isEmpty && !model.loadingSessions }
-            model.openArchive(try unwrap(model.sessions.first))
+            let row = try unwrap(model.sessions.first)
+            let navigationSession = model.sessionID
+            let navigationLines = model.lines
+            // 未缓存的请求挂起时返回主页；晚到结果不得抢回 history。
+            model.openArchive(row)
+            require(model.loadingArchive)
+            model.closeArchive()
+            try await Task.sleep(for: .milliseconds(500))
+            require(model.section == .live && !model.isArchive && !model.loadingArchive)
+            require(model.showsReading && model.archiveFile == nil)
+
+            model.openArchive(row)
             try await waitUntil { model.isArchive }
+            require(model.section == .history && model.showsReading)
+            for target in [AppModel.Section.review, .report, .live] {
+                model.openArchive(row)
+                require(model.isArchive && model.showsReading)
+                model.section = target // 与侧边栏 selection 完全相同的路径
+                switch target {
+                case .review, .live:
+                    require(!model.isArchive && model.archiveFile == nil)
+                    require(model.reportTarget == .live)
+                    require(model.showsReading == (target == .live))
+                case .report:
+                    require(model.isArchive && !model.showsReading)
+                    require(model.reportTarget == .archive(row.file))
+                    model.openReport()
+                    try await waitUntil { model.report != nil }
+                    require(model.reportForWeb?.archived == true)
+                    model.handleReportIntent("leaveReport", nil)
+                    require(model.section == .history && model.isArchive && model.showsReading)
+                case .history: preconditionFailure("unexpected target")
+                }
+                model.closeArchive() // 非 live 工具栏与历史详情共用 home 动作
+                require(model.section == .live && !model.isArchive && model.showsReading)
+            }
+            // 原始叠加路径及来回跳转；每次只允许目标板块可见。
+            model.openArchive(row)
+            model.section = .review
+            model.section = .history
+            require(!model.isArchive && !model.showsReading)
+            model.openReport()
+            require(model.reportTarget == .live && !model.showsReading)
+            model.closeArchive()
+            model.closeArchive() // 重复 home 也不得改变课堂
+            require(model.sessionID == navigationSession)
+            require(model.lines.map(\.text) == navigationLines.map(\.text))
+            require(model.lessonFinished, "导航不得启动或重建后端课堂")
+            print("PASS: navigation invariant (archive → review/report/live, overlay regression, home, stale load)")
+            model.openArchive(row)
+            require(model.isArchive && model.showsReading)
             require(model.displayNotes.first?.text == "理解补充")
             let count = model.reviews.count
             model.mark(lineId: 2)

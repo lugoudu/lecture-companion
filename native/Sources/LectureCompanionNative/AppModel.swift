@@ -68,7 +68,33 @@ final class AppModel {
         }
     }
 
-    var section: Section = .live
+    /// 所有入口（包括 SwiftUI selection Binding）都在模型内收敛导航状态。
+    /// history/report 可保留历史上下文；live/review 必须使用当前课堂。
+    var section: Section = .live {
+        didSet {
+            archiveRequestSeq += 1
+            loadingArchive = false
+            if section == .live || section == .review { clearArchiveContext() }
+            if section == .report { reportTarget = reportTargetForNav() }
+        }
+    }
+    private var archiveRequestSeq = 0
+
+    /// 常驻 WKWebView 的唯一可见性/交互判定，不逐页堆叠排除条件。
+    var showsReading: Bool {
+        (section == .live && !isArchive) || (section == .history && isArchive)
+    }
+
+    private func clearArchiveContext() {
+        if archiveFile != nil || reportTarget != .live {
+            report = nil
+            reportTarget = .live
+            reportRequestSeq += 1
+            reportToken += 1
+        }
+        archive = nil
+        archiveFile = nil
+    }
     private(set) var sessions: [SessionRow] = []
     /// 全部在档课堂录音的字节合计；旧后端不返回时为 nil。
     private(set) var sessionsTotalBytes: Int?
@@ -474,6 +500,9 @@ final class AppModel {
     var isArchive: Bool { archive != nil }
 
     func openArchive(_ row: SessionRow) {
+        section = .history
+        clearArchiveContext()
+        let requestSeq = archiveRequestSeq
         // 已读过的课堂直接出，二次打开无等待
         if let cached = archiveCache[row.file] {
             archive = cached
@@ -484,14 +513,16 @@ final class AppModel {
         guard let client else { return }
         loadingArchive = true
         Task { @MainActor in
-            defer { loadingArchive = false }
+            defer { if requestSeq == archiveRequestSeq { loadingArchive = false } }
             do {
                 let detail = try await client.session(file: row.file)
+                guard requestSeq == archiveRequestSeq else { return }
                 archiveCache[row.file] = detail
                 archive = detail
                 archiveFile = row.file
                 section = .history
             } catch {
+                guard requestSeq == archiveRequestSeq else { return }
                 lastError = error.localizedDescription
             }
         }
@@ -523,14 +554,12 @@ final class AppModel {
 
     /// 从历史详情返回列表：只关闭当前查看，不切换分区。
     func backToHistoryList() {
-        archive = nil
-        archiveFile = nil
+        clearArchiveContext()
         section = .history
     }
 
+    /// 回到听课主页只切换展示，不启动、结束或重建后端课堂。
     func closeArchive() {
-        archive = nil
-        archiveFile = nil
         section = .live
     }
 
@@ -731,6 +760,7 @@ final class AppModel {
 
     /// 直接查看某节历史课堂的报告（不加载整节课正文）。
     func viewArchivedReport(file: String) {
+        clearArchiveContext()
         archiveFile = file
         reportTarget = .archive(file)
         section = .report

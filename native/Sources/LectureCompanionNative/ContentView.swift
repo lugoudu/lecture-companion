@@ -97,7 +97,7 @@ struct ContentView: View {
                     }
                     if model.sessions.count > 12 {
                         Button("查看全部 \(model.sessions.count) 节") {
-                            model.section = .history
+                            model.backToHistoryList()
                         }
                         .buttonStyle(.plain)
                         .font(.system(size: 11.5))
@@ -129,7 +129,7 @@ struct ContentView: View {
     /// 那正是点历史条目时"卡一下"的原因：重新拉起 WebKit 进程并重新加载页面。
     /// 报告页显示时阅读区同样只隐藏，保住常驻实例。
     private var showsReading: Bool {
-        (model.section == .live || model.isArchive) && model.section != .report
+        model.showsReading
     }
 
     @ViewBuilder
@@ -273,6 +273,14 @@ struct ContentView: View {
                     .help("结束课堂")
                     .disabled(!canFinish)
             }
+            }
+        }
+
+        if model.section != .live {
+            ToolbarItem(placement: .navigation) {
+                Button("回到听课", systemImage: "house") { model.closeArchive() }
+                    .buttonStyle(.glass)
+                    .help("回到听课主页")
             }
         }
 
