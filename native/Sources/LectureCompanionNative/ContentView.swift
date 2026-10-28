@@ -279,7 +279,6 @@ struct ContentView: View {
         if model.section != .live {
             ToolbarItem(placement: .navigation) {
                 Button("回到听课", systemImage: "house") { model.closeArchive() }
-                    .buttonStyle(.glass)
                     .help("回到听课主页")
             }
         }
@@ -287,7 +286,6 @@ struct ContentView: View {
         if model.isArchive {
             ToolbarItem(placement: .navigation) {
                 Button("历史课堂", systemImage: "chevron.left") { model.backToHistoryList() }
-                    .buttonStyle(.glass)
                     .help("返回历史课堂列表")
             }
         }
@@ -297,10 +295,8 @@ struct ContentView: View {
         if model.section == .report {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button("重新生成", systemImage: "arrow.triangle.2.circlepath") { model.generateReport() }
-                    .buttonStyle(.glass)
                     .disabled(model.generatingReport || !model.canGenerateCurrentReport)
                 Button("导出", systemImage: "square.and.arrow.down") { model.exportReport() }
-                    .buttonStyle(.glass)
                     .disabled((model.report?.markdown.isEmpty ?? true))
             }
         }

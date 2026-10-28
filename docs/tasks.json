@@ -114,6 +114,19 @@
         "报告生成流程与设计改进落地并同步 REPORT_SPEC"
       ],
       "branch": "task/lc-007-runtime-hardening"
+    },
+    {
+      "id": "LC-008",
+      "title": "报告页工具栏按钮样式与主页面统一",
+      "status": "in_review",
+      "owner": "ZCode",
+      "acceptance": [
+        "报告页右上角「重新生成」「导出」与左侧「回到听课」「历史课堂」去掉 .glass 胶囊样式，与主页面工具栏默认按钮一致",
+        "python3 scripts/dev.py check 与 native-check 全绿；触及 Swift 另过 build",
+        "demo 独立数据目录；不 push、不安装覆盖 App"
+      ],
+      "branch": "main",
+      "verification": "用户报报告页右上角胶囊按钮与主页面不协调。修复：ContentView.swift 工具栏 4 处 .buttonStyle(.glass) 移除（回到听课/历史课堂/重新生成/导出），系统默认工具栏样式接管（与 live 页「课后报告」「新课堂」一致）；归档横幅与 TutorSheet/ReviewView 的页内按钮属不同表面，保持不变。验证：dev.py check 退出码 0、native-check 退出码 0、build 退出码 0，产物已更新至 native/.build/。待人工点验：真实窗口内报告页与听课页工具栏外观一致。"
     }
   ]
 }
