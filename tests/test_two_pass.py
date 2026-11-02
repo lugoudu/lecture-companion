@@ -13,17 +13,19 @@ from asr_two_pass import RefinementQueue, TwoPassASR
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build_two_pass(tmp, refiner):
+def build_two_pass(tmp, refiner, cfg=None, sherpa=None):
     """伪造三个模型文件与 sherpa_onnx，构造走完初始化的 TwoPassASR。"""
     root = Path(tmp) / 'models'
     for relative in ('sense-voice/model.int8.onnx', 'sense-voice/tokens.txt', 'vad/silero_vad.onnx'):
         p = root / relative
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(b'fake')
-    sherpa = Mock()
+    sherpa = sherpa or Mock()
+    options = {'asr_models_dir': str(root)}
+    options.update(cfg or {})
     with patch.dict(sys.modules, {'sherpa_onnx': sherpa}), \
             patch.object(asr_two_pass, 'Refiner', refiner):
-        return TwoPassASR({'asr_models_dir': str(root)})
+        return TwoPassASR(options)
 
 
 def fake_engine():
@@ -125,6 +127,46 @@ class TwoPassTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(FileNotFoundError):
                 TwoPassASR({'asr_models_dir': tmp})
+
+    def test_vad_params_default_to_anti_fragmentation_silence(self):
+        # LC-009：默认静音切段 0.4 → 0.8 秒防细碎；其余默认不变。
+        params = asr_two_pass.parse_vad_params({})
+        self.assertEqual(params, {'threshold': .5, 'min_silence_sec': .8,
+                                  'min_speech_sec': .3, 'max_speech_sec': 25.0})
+
+    def test_vad_params_configurable_and_applied_to_vad(self):
+        cfg = {'asr_vad_threshold': 0.7, 'asr_vad_silence_sec': 1.2,
+               'asr_vad_min_speech_sec': 0.5, 'asr_vad_max_speech_sec': 20}
+        with tempfile.TemporaryDirectory() as tmp:
+            sherpa = Mock()
+            with patch.dict(sys.modules, {'sherpa_onnx': sherpa}), \
+                    patch.object(asr_two_pass, 'Refiner', Mock()):
+                runner = build_two_pass(tmp, Mock(), cfg=cfg, sherpa=sherpa)
+        self.assertEqual(runner.vad_params['min_silence_sec'], 1.2)
+        vad_cfg = sherpa.VoiceActivityDetector.call_args[0][0]
+        self.assertEqual(vad_cfg.silero_vad.threshold, 0.7)
+        self.assertEqual(vad_cfg.silero_vad.min_silence_duration, 1.2)
+        self.assertEqual(vad_cfg.silero_vad.min_speech_duration, 0.5)
+        self.assertEqual(vad_cfg.silero_vad.max_speech_duration, 20)
+
+    def test_vad_params_reject_invalid_values(self):
+        for bad in ({'asr_vad_silence_sec': True},           # 布尔不是数字
+                    {'asr_vad_silence_sec': 'abc'},          # 非数字
+                    {'asr_vad_silence_sec': 0.05},           # 低于下限
+                    {'asr_vad_max_speech_sec': 99},          # 高于上限
+                    {'asr_vad_threshold': float('nan')}):    # NaN
+            with self.assertRaises(ValueError):
+                asr_two_pass.parse_vad_params(bad)
+
+    def test_run_records_effective_vad_params_in_state(self):
+        # 生效参数随 STATE 落盘到课堂 JSON，便于事后分析各节课切分行为。
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = build_two_pass(tmp, Mock())
+        engine = fake_engine()
+        runner.run([], engine)
+        self.assertEqual(engine_update(engine, 'vad'),
+                         {'threshold': .5, 'min_silence_sec': .8,
+                          'min_speech_sec': .3, 'max_speech_sec': 25.0})
 
     def test_refiner_init_failure_degrades_to_sense_voice_only(self):
         broken = Mock(side_effect=RuntimeError('第二遍识别环境不可用'))

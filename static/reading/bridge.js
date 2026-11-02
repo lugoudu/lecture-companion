@@ -10,7 +10,6 @@
   'use strict';
 
   var PROTOCOL_VERSION = 1;
-  var PAUSE_HINT = '请先暂停转写，再整理课堂笔记。'; // 与后端 pause_required 文案一致（transcript_tools.py）
 
   var handlers = (window.webkit && window.webkit.messageHandlers) || {};
   var nativeBridge = handlers.lc || null;
@@ -33,6 +32,7 @@
   var toastTimer = null;
   var lessonState = {};
   var lessonNotes = [];
+  var markedLines = new Set(); // 已带未完成复习项（标记疑问）的行 id
   var editor = null;
   var requests = new Map();
   var requestSequence = 0;
@@ -50,18 +50,8 @@
     b.type = 'button'; b.className = 'link'; b.textContent = label;
     b.addEventListener('click', action); return b;
   }
+  // 笔记与文本编辑同一门槛：录音中、暂停、开课前均可写，课堂结束（stopped）只读。
   function editable() { return !readOnly && lessonState.status !== 'stopped'; }
-  function notesEditable() { return editable() && lessonState.paused; }
-  // 课堂已开始、还没暂停：显示禁用态入口提示「先暂停再记笔记」；空课堂（未 started）不显示
-  function notesHint() { return editable() && lessonState.started && !lessonState.paused; }
-  function pauseHintButton(label) {
-    // 不用 disabled 属性：WKWebView 不给 disabled 控件派发 click，提示将永远无法触发
-    var b = document.createElement('button');
-    b.type = 'button'; b.className = 'link link-hint'; b.textContent = label;
-    b.setAttribute('aria-disabled', 'true'); b.title = PAUSE_HINT;
-    b.addEventListener('click', function () { toast(PAUSE_HINT); });
-    return b;
-  }
   function request(name, payload, complete) {
     var id = String(++requestSequence);
     requests.set(id, complete || function () {});
@@ -106,24 +96,24 @@
       if (event.key === 'Escape' && !editor.pending) closeEditor();
     });
   }
-  function lineActions(entry) {
+  function lineActions(entry, nextId) {
     var previous = entry.node.querySelector('.edit-actions'); if (previous) previous.remove();
     var data = entry.data, bar = document.createElement('div'); bar.className = 'edit-actions';
     if (editable()) {
       bar.appendChild(button('编辑', function () { beginEditor(entry.node, entry.data.text, 'editLine', {lineId:data.id}, data.id); }));
-      var next = lines.get(data.id + 1);
+      // 下一段按显示行序取真实后继：合并产生编号空洞后仍能继续合并（LC-009）。
+      var next = nextId != null && lines.get(nextId);
       if (!data.provisional && next && !next.data.provisional) {
         bar.appendChild(button('合并下一段', function () {
           if (editor) { toast('请先保存或取消当前编辑'); return; }
-          request('mergeLines', {lineIds:[data.id, data.id+1]}, function(error) { if (error) toast(error); });
+          request('mergeLines', {lineIds:[data.id, nextId]}, function(error) { if (error) toast(error); });
         }));
       }
       if ((data.revisions || []).length) bar.appendChild(button('撤销文字修改', function () {
         if (editor) { toast('请先保存或取消当前编辑'); return; }
         request('undoLine', {lineId:data.id}, function(error) { if (error) toast(error); });
       }));
-      if (notesEditable()) bar.appendChild(button('添加笔记', function () { beginEditor(entry.node, '', 'addNote', {lineId:data.id}, data.id); }));
-      else if (notesHint()) bar.appendChild(pauseHintButton('记笔记'));
+      bar.appendChild(button('添加笔记', function () { beginEditor(entry.node, '', 'addNote', {lineId:data.id}, data.id); }));
     }
     if (data.locked) {
       var badge = document.createElement('span'); badge.className = 'meta'; badge.textContent = '已改';
@@ -131,7 +121,17 @@
     }
     entry.node.appendChild(bar);
   }
-  function refreshActions() { lines.forEach(function(entry) { if (!editor || editor.lineId !== entry.data.id) lineActions(entry); }); }
+  function refreshActions() {
+    // 一次遍历建立 id→后继 id 映射（Map 迭代序即行序），避免每行全表扫描。
+    var previousId = null, nextOf = {};
+    lines.forEach(function(entry) {
+      if (previousId !== null) nextOf[previousId] = entry.data.id;
+      previousId = entry.data.id;
+    });
+    lines.forEach(function(entry) {
+      if (!editor || editor.lineId !== entry.data.id) lineActions(entry, nextOf[entry.data.id]);
+    });
+  }
   function renderNotes() {
     disarmNoteDelete(); // 重挂笔记节点前先清掉两段式删除的待确认状态，避免指向已脱离文档的按钮
     if (editor) return;
@@ -143,8 +143,7 @@
     });
     noteFooter.textContent = '';
     lessonNotes.filter(function(n) { return n.line_id == null; }).forEach(function(n) { noteFooter.appendChild(noteNode(n)); });
-    if (notesEditable()) noteFooter.appendChild(button('添加整节课笔记', function () { beginEditor(noteFooter, '', 'addNote', {}, null); }));
-    else if (notesHint()) noteFooter.appendChild(pauseHintButton('整节课笔记'));
+    if (editable()) noteFooter.appendChild(button('添加整节课笔记', function () { beginEditor(noteFooter, '', 'addNote', {}, null); }));
   }
   // 两段式删除：全页共享一份待确认状态，先后点两条笔记不会同时停在「确认删除？」
   var noteDeleteArmed = null; // {id, button, timer}
@@ -157,7 +156,7 @@
   function noteNode(note) {
     var node = document.createElement('div'); node.className = 'lesson-note';
     var text = document.createElement('p'); text.textContent = '笔记：' + note.text; node.appendChild(text);
-    if (notesEditable()) {
+    if (editable()) {
       node.appendChild(button('编辑', function () { beginEditor(node, note.text, 'updateNote', {id:note.id}, note.line_id); }));
       var remove = button('删除', function () {
         if (editor) { toast('请先保存或取消当前编辑'); return; }
@@ -351,6 +350,14 @@
 
   // ---------------------------------------------------------------- 转写
 
+  /** 标记按钮的已标记态：常显且文案区分，让“标记成功了吗”在阅读页内即有回音 */
+  function refreshMark(markBtn, id) {
+    var marked = markedLines.has(id);
+    markBtn.textContent = marked ? '已标记疑问' : '标记疑问';
+    markBtn.title = marked ? '已生成复习项；仍可再次标记' : '';
+    if (marked) markBtn.classList.add('marked'); else markBtn.classList.remove('marked');
+  }
+
   function renderLine(line) {
     var node = document.createElement('div');
     node.className = 'line';
@@ -365,7 +372,7 @@
     var mark = document.createElement('button');
     mark.type = 'button';
     mark.className = 'mark-btn';
-    mark.textContent = '标记疑问';
+    refreshMark(mark, line.id);
     mark.addEventListener('click', function () {
       if (!readOnly) intent('mark', { lineId: line.id });
     });
@@ -407,7 +414,7 @@
         return;
       }
       var node = renderLine(line);
-      lines.set(line.id, { data: line, node: node });
+      lines.set(line.id, { data: line, node: node, mark: node.querySelector('.mark-btn') });
       el.lines.insertBefore(node, noteFooter);
       added += 1;
     });
@@ -463,6 +470,17 @@
       if (JSON.stringify(lessonNotes) === JSON.stringify(list)) return;
       lessonNotes = list || []; renderNotes();
     },
+
+    /** 行内「已标记疑问」状态：带未完成复习项的行 id 全量替换 */
+    setMarks: function(ids) {
+      var next = new Set();
+      (Array.isArray(ids) ? ids : []).forEach(function(id) { next.add(Number(id)); });
+      var same = next.size === markedLines.size;
+      if (same) next.forEach(function(id) { if (!markedLines.has(id)) same = false; });
+      if (same) return;
+      markedLines = next;
+      lines.forEach(function(entry) { if (entry.mark) refreshMark(entry.mark, entry.data.id); });
+    },
     setRecordings: function(list) {
       if (!recordingPicker || recordingSignature === JSON.stringify(list)) return;
       recordingSignature = JSON.stringify(list); recordingPicker.textContent = '';
@@ -481,6 +499,7 @@
 
     resetSession: function (isReadOnly) {
       editor = null; requests.clear(); lessonNotes = []; lessonState = {}; noteFooter.textContent = '';
+      markedLines = new Set();
       disarmNoteDelete();
       playback = []; ++playbackGeneration;
       if (player) { player.pause(); player.removeAttribute('src'); player.load(); player.hidden = true; playerLabel.textContent = ''; }

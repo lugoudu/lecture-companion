@@ -116,6 +116,21 @@
       "branch": "task/lc-007-runtime-hardening"
     },
     {
+      "id": "LC-009",
+      "title": "上课中可标记可笔记、合并可连续、转写段落防细碎",
+      "status": "in_progress",
+      "owner": "ZCode（用户直接协调）",
+      "acceptance": [
+        "录音 running 态可直接增删改课堂笔记（移除 pause_required 门），停止后仍只读",
+        "合并放宽为数组索引相邻，合并产物可继续与下一段连续合并，前端按钮不再因 id 空洞消失",
+        "two_pass VAD 四参数接入 config.json，静音切段默认 0.4→0.8 秒，二遍超时 8→15 秒，生效参数随会话落盘",
+        "标记疑问补已标记态（阅读页常显）与 busy 丢弃提示",
+        "dev.py check 与 native-check 全绿；触及 Swift 另过 build；demo 独立数据目录，不 push、不安装覆盖 App"
+      ],
+      "branch": "main",
+      "verification": "四项已落地：①transcript_tools 移除 note 三接口 pause_required 门（STOP 后仍只读），bridge.js 笔记入口与文本编辑同门槛，回放暂停限制未动；②line/merge 放宽数组索引相邻（锁内重验），bridge.js 按行序 successor 映射取真实下一段 id，合并产物可继续向后合并；③VAD 四参数接入 config（asr_vad_*，非法值直接报错不回退），静音默认 0.4→0.8s，Refiner 超时 8→15s，生效参数写 STATE.vad 随课堂 JSON 落盘；④标记疑问加行内已标记态（Swift setMarks 推送+CSS 常显）与 run() busy 丢弃提示。验证：dev.py check 142 项 OK（skipped=3，退出码 0，桥接 12 PASS 含 4 个新用例）、native-check 退出码 0、build 成功、LC_SMOKE OK（录音中标记链路）。待人工验收：真实课堂段落粒度（可调 asr_vad_silence_sec）与已标记态视觉。"
+    },
+    {
       "id": "LC-008",
       "title": "报告页工具栏按钮样式与主页面统一",
       "status": "in_review",

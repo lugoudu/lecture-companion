@@ -73,10 +73,28 @@ class TranscriptEditTests(unittest.TestCase):
 
     def test_merge_rejects_nonconsecutive_and_provisional(self):
         self.line('一'); self.line('二', provisional=True); self.line('三')
-        for ids, code in (([1,3],'not_adjacent'),([1,2],'line_provisional')):
+        for ids, code in (([1,3],'not_adjacent'),([1,2],'line_provisional'),([1,1],'not_adjacent')):
             status, result = self.request('/api/v1/line/merge', {'line_ids':ids})
             self.assertEqual(status,409); self.assertEqual(result['error']['code'],code)
         self.assertEqual(len(self.c.STATE.snapshot()['lines']),3)
+
+    def test_merge_supports_chained_merges_after_id_gap(self):
+        # LC-009：合并 [1,2] 保留 1 删除 2 形成编号空洞后，1 与 3 数组位置仍相邻，可继续合并。
+        one = self.line('第一段'); two = self.line('第二段'); three = self.line('第三段')
+        self.c.add_review({'line_id': three})
+        self.post('line/merge', {'line_ids':[one, two]})
+        result = self.post('line/merge', {'line_ids':[one, three]})
+        line = result['line']
+        self.assertEqual(line['id'], one)
+        self.assertEqual(line['text'], '第一段第二段第三段')
+        snapshot = self.c.STATE.snapshot()
+        self.assertEqual([l['id'] for l in snapshot['lines']], [one])
+        self.assertEqual([item['id'] for item in snapshot['removed_lines']], [two, three])
+        # 引用迁移跟随二次合并：第三段上的复习项改指保留行。
+        self.assertEqual(snapshot['reviews'][0]['line_id'], one)
+        # 已被合并删除的段落再参与合并：404 而不是 409。
+        status, result = self.request('/api/v1/line/merge', {'line_ids':[one, three]})
+        self.assertEqual(status, 404); self.assertEqual(result['error']['code'], 'line_not_found')
 
     def test_merge_rejects_result_over_single_text_limit(self):
         # 合并产物受同一单段上限约束（transcript_tools.MAX_TEXT_CHARS）：超限在改动状态前拒绝。
@@ -101,9 +119,9 @@ class TranscriptEditTests(unittest.TestCase):
         self.assertEqual(self.request('/api/v1/line/undo', {'line_id':ident})[0],409)
 
     def test_note_crud_export_and_null_delta(self):
+        # LC-009：录音 running 态（未暂停）即可直接增删改笔记，不再要求暂停。
         a = self.line('原文甲'); self.line('原文乙')
-        self.assertEqual(self.request('/api/v1/note', {'text':'请暂停'})[0],409)
-        self.c.PAUSE['flag'] = True
+        self.assertFalse(self.c.PAUSE['flag'])
         note = self.post('note', {'line_id':a, 'text':'补充甲'})['note']
         independent = self.post('note', {'line_id':None, 'text':'总结笔记'})['note']
         self.post('note/update', {'id':note['id'], 'text':'修改甲\n第二行'})
@@ -120,7 +138,7 @@ class TranscriptEditTests(unittest.TestCase):
         self.assertEqual(changed['notes'][0]['id'],note['id'])
 
     def test_closed_and_wrong_session_reject_all_mutations(self):
-        self.line(); self.line('次段'); self.c.PAUSE['flag'] = True
+        self.line(); self.line('次段')
         note = self.post('note', {'text':'个人笔记'})['note']
         status, result = self.request('/api/v1/line/update', {'line_id':1,'text':'错误会话','session_id':'old'})
         self.assertEqual(status,409); self.assertEqual(result['error']['code'],'lesson_closed')

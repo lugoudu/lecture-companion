@@ -19,9 +19,38 @@ import time
 # 热词文件只喂流式引擎（companion.make_recognizer）；两遍模式不加载它。
 HOTWORDS_FILE = Path(__file__).resolve().parent / 'hotwords.txt'
 
+# Silero VAD 切段参数（秒）。静音默认 0.8s：换气级停顿（约 0.3–0.5s）不再把
+# 连续讲课切碎成独立段落，句间停顿才成段；细分场景可在 config.json 调低。
+VAD_PARAM_SPEC = (
+    # (状态键, 配置键, 默认值, 下限, 上限)
+    ('threshold', 'asr_vad_threshold', .5, .01, .99),
+    ('min_silence_sec', 'asr_vad_silence_sec', .8, .2, 3.0),
+    ('min_speech_sec', 'asr_vad_min_speech_sec', .3, .1, 2.0),
+    ('max_speech_sec', 'asr_vad_max_speech_sec', 25.0, 5.0, 30.0),
+)
+
+
+def parse_vad_params(cfg):
+    """从 config 读取 VAD 切段参数；非法值直接抛错（run_asr 在回退 try 之外调用），不静默回退。"""
+    params = {}
+    for name, key, default, low, high in VAD_PARAM_SPEC:
+        raw = cfg.get(key, default)
+        if isinstance(raw, bool):
+            raise ValueError('配置 %s 必须是 %s–%s 之间的数字。' % (key, low, high))
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            raise ValueError('配置 %s=%r 不是数字。' % (key, raw))
+        if not low <= value <= high:  # NaN 与任何数比较均为 False，一并被拒
+            raise ValueError('配置 %s=%s 超出允许范围 [%s, %s]。' % (key, value, low, high))
+        params[name] = value
+    return params
+
 
 class Refiner:
-    def __init__(self, python, model, timeout=8):
+    # 段落变长（静音 0.8s 切段）后二遍更易触碰超时；一次超时会关闭 refiner
+    # 并让整节课降级单遍，故从 8s 放宽到 15s。
+    def __init__(self, python, model, timeout=15):
         if not Path(python).is_file() or not (Path(model) / "weights.safetensors").is_file():
             raise FileNotFoundError("本地第二遍识别环境不完整")
         self.timeout = timeout
@@ -156,10 +185,11 @@ class TwoPassASR:
         vad_cfg.sample_rate = 16000
         vad_cfg.num_threads = 1
         vad_cfg.silero_vad.model = str(root / 'vad/silero_vad.onnx')
-        vad_cfg.silero_vad.threshold = .5
-        vad_cfg.silero_vad.min_silence_duration = .4
-        vad_cfg.silero_vad.min_speech_duration = .3
-        vad_cfg.silero_vad.max_speech_duration = 25
+        self.vad_params = parse_vad_params(cfg)
+        vad_cfg.silero_vad.threshold = self.vad_params['threshold']
+        vad_cfg.silero_vad.min_silence_duration = self.vad_params['min_silence_sec']
+        vad_cfg.silero_vad.min_speech_duration = self.vad_params['min_speech_sec']
+        vad_cfg.silero_vad.max_speech_duration = self.vad_params['max_speech_sec']
         self.vad_cfg = vad_cfg
         self.vad = sherpa_onnx.VoiceActivityDetector(vad_cfg, buffer_size_in_seconds=60)
         self.refiner = None
@@ -188,7 +218,8 @@ class TwoPassASR:
         engine.REFINEMENT_QUEUE = refiner
         note = '；'.join(part for part in (self.warning, self.hotwords_note) if part)
         engine.STATE.update(engine='SenseVoice 即时转写＋Qwen3-ASR 句末校正' if self.refiner else 'SenseVoice 即时转写',
-                            status='running', note=note)
+                            status='running', note=note,
+                            vad=dict(self.vad_params))
         vad = self.vad
         pending = np.empty(0, dtype=np.float32)
         history = np.empty(0, dtype=np.float32)

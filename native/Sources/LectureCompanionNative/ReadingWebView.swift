@@ -16,6 +16,8 @@ struct ReadingWebView: NSViewRepresentable {
     let onIntent: @MainActor (String, Int?, Int?) -> Void
     var notes: [LessonNote] = []
     var recordings: [LessonRecording] = []
+    /// 行内「已标记疑问」状态：带未完成复习项的行 id
+    var marks: [Int] = []
     var onEdit: (@MainActor (Data) async -> String?)? = nil
     var onWebViewReady: ((WKWebView) -> Void)? = nil
 
@@ -46,7 +48,7 @@ struct ReadingWebView: NSViewRepresentable {
                                  status: status,
                                  fontScale: fontScale,
                                  scrollTarget: scrollTarget,
-                                 prefix: prefix, readOnly: readOnly, notes: notes, recordings: recordings)
+                                 prefix: prefix, readOnly: readOnly, notes: notes, recordings: recordings, marks: marks)
     }
 
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
@@ -64,6 +66,7 @@ struct ReadingWebView: NSViewRepresentable {
         private var pushedLineCount = 0
         private var pushedLines: [Int: TranscriptLine] = [:]
         private var pushedCards: [ConceptCard] = []
+        private var pushedMarks: [Int] = []
         private var pushedFontScale: Double = 0
         private var pushedScrollTarget: ScrollRequest?
         private var pushedPrefix: [TranscriptLine] = []
@@ -78,7 +81,7 @@ struct ReadingWebView: NSViewRepresentable {
         func sync(view: WKWebView, url: URL?, sessionID: String,
                   lines: [TranscriptLine], cards: [ConceptCard],
                   status: BackendState, fontScale: Double, scrollTarget: ScrollRequest?,
-                  prefix: [TranscriptLine], readOnly: Bool, notes: [LessonNote] = [], recordings: [LessonRecording] = []) {
+                  prefix: [TranscriptLine], readOnly: Bool, notes: [LessonNote] = [], recordings: [LessonRecording] = [], marks: [Int] = []) {
             guard let url else { return }
             if loadedURL != url {
                 loadedURL = url
@@ -89,6 +92,7 @@ struct ReadingWebView: NSViewRepresentable {
                 pushedLineCount = 0
                 pushedLines = [:]
                 pushedCards = []
+                pushedMarks = []
                 return
             }
             guard pageReady, !sessionID.isEmpty else { return }
@@ -104,6 +108,7 @@ struct ReadingWebView: NSViewRepresentable {
                 pushedLineCount = 0
                 pushedLines = [:]
                 pushedCards = []
+                pushedMarks = []
                 pushedPrefix = []
                 pushedScrollTarget = nil
                 eval(view, "window.LC.resetSession(\(readOnly))")
@@ -135,6 +140,12 @@ struct ReadingWebView: NSViewRepresentable {
                 pushedCards = cards
                 if let json = encode(cards) {
                     eval(view, "window.LC.setCards(\(json))")
+                }
+            }
+            if pushedMarks != marks {
+                pushedMarks = marks
+                if let json = encode(marks) {
+                    eval(view, "window.LC.setMarks(\(json))")
                 }
             }
 
@@ -212,6 +223,7 @@ struct ReadingWebView: NSViewRepresentable {
             pushedLineCount = 0
             pushedLines = [:]
             pushedCards = []
+            pushedMarks = []
         }
     }
 }

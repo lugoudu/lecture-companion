@@ -196,6 +196,7 @@ struct ContentView: View {
                                },
                                notes: model.displayNotes,
                                recordings: model.displayRecordings,
+                               marks: model.displayMarks,
                                onEdit: { await model.handleEdit($0) },
                                onWebViewReady: { model.webView = $0 })
             } else {

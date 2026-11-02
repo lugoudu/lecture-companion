@@ -5,7 +5,7 @@ class Node {
   remove(){if(this.parentNode){this.parentNode.children=this.parentNode.children.filter(n=>n!==this);this.parentNode=null;}}
   insertBefore(n,b){if(n.parentNode)n.remove();let i=this.children.indexOf(b);this.children.splice(i<0?this.children.length:i,0,n);n.parentNode=this;}
   replaceWith(n){const p=this.parentNode;if(p){const i=p.children.indexOf(this);p.children[i]=n;n.parentNode=p;this.parentNode=null;}}
-  querySelector(s){return this.children.find(n=>s==='.'+n.className)||null;}
+  querySelector(s){const cls=s.slice(1);const seek=cs=>{for(const n of cs){if(n.className===cls)return n;const f=seek(n.children);if(f)return f;}return null;};return seek(this.children);}
   addEventListener(name,fn){this.listeners[name]=fn;}
   scrollIntoView(){}
   set textContent(value){this._text=value;this.children=[];}
@@ -104,39 +104,31 @@ assert.equal(nodes.audioPlayer.src,undefined);
 assert.equal(nodes.audioPlayer.hidden,true);
 console.log('PASS: historical audio seeks to span, approximate label, stops at end and clears on session switch');
 
-// ---- 笔记入口门控：未暂停显示禁用态提示入口，暂停后切换为可写入口 ----
+// ---- 笔记入口：录音 running 态即可直接记（LC-009 移除暂停门槛），结束后只读 ----
 lc.resetSession(false);
 lc.setState({status:'running',started:true,paused:false});
 lc.appendLines([{id:1,t:'00:01',text:'运行中的段落'},{id:2,t:'00:05',text:'第二段'}]);
 let lineEntry=nodes.lines.children.find(n=>n.className==='line');
 let noteFooterNode=nodes.lines.children.find(n=>n.className==='note-footer');
-let lineHint=lineEntry.querySelector('.edit-actions').children.find(n=>n.textContent==='记笔记');
-assert.ok(lineHint,'未暂停且课堂已开始时，行操作里应有禁用态「记笔记」入口');
-let intentsBefore=messages.length;
-lineHint.listeners.click();
-assert.equal(messages.length,intentsBefore,'禁用态入口点击不得发出任何意图');
-assert.equal(nodes.toast.textContent,'请先暂停转写，再整理课堂笔记。');
-assert.equal(nodes.toast.hidden,false);
-let footerHint=noteFooterNode.children.find(n=>n.textContent==='整节课笔记');
-assert.ok(footerHint,'未暂停时页脚应有禁用态「整节课笔记」入口');
-footerHint.listeners.click();
-assert.equal(messages.length,intentsBefore,'页脚禁用态入口同样不发意图');
-lc.setState({status:'running',started:true,paused:true});
-assert.equal(lineEntry.querySelector('.edit-actions').children.some(n=>n.textContent==='记笔记'),false,'暂停后禁用态入口消失');
-assert.ok(lineEntry.querySelector('.edit-actions').children.some(n=>n.textContent==='添加笔记'),'暂停后出现「添加笔记」');
+let addNoteBtn=lineEntry.querySelector('.edit-actions').children.find(n=>n.textContent==='添加笔记');
+assert.ok(addNoteBtn,'录音中行操作里应有「添加笔记」');
+addNoteBtn.listeners.click();
+let openEditor=lineEntry.querySelector('.inline-editor');
+assert.ok(openEditor,'录音中点击打开行内笔记编辑器');
+openEditor.children[0].value='上课随手记';
+openEditor.children[1].children[0].listeners.click();
+let addNoteMsg=messages.at(-1);
+assert.equal(addNoteMsg.name,'addNote');
+assert.equal(addNoteMsg.lineId,1);
+assert.equal(addNoteMsg.text,'上课随手记');
+assert.ok(noteFooterNode.children.some(n=>n.textContent==='添加整节课笔记'),'录音中页脚应有「添加整节课笔记」');
+lc.actionResult({requestId:addNoteMsg.requestId,error:''});
+assert.equal(lineEntry.querySelector('.inline-editor'),null,'成功回执后编辑器关闭');
+lc.setState({status:'stopped',paused:false});
+assert.equal(lineEntry.querySelector('.edit-actions').children.some(n=>n.textContent==='添加笔记'),false,'课堂结束后行级笔记入口消失');
 noteFooterNode=nodes.lines.children.find(n=>n.className==='note-footer');
-assert.equal(noteFooterNode.children.some(n=>n.textContent==='整节课笔记'),false);
-assert.ok(noteFooterNode.children.some(n=>n.textContent==='添加整节课笔记'),'暂停后页脚出现「添加整节课笔记」');
-lc.setState({status:'running',started:true,paused:false});
-assert.ok(lineEntry.querySelector('.edit-actions').children.some(n=>n.textContent==='记笔记'),'恢复转写后禁用态入口回来');
-lc.resetSession(false);
-lc.setState({status:'running',started:false,paused:false}); // 空课堂（未开始）不得出现禁用态入口
-lc.appendLines([{id:1,t:'00:01',text:'还没开始的课堂'}]);
-lineEntry=nodes.lines.children.find(n=>n.className==='line');
-assert.equal(lineEntry.querySelector('.edit-actions').children.some(n=>n.textContent==='记笔记'),false,'课堂未开始不显示禁用态入口');
-noteFooterNode=nodes.lines.children.find(n=>n.className==='note-footer');
-assert.equal(noteFooterNode.children.some(n=>n.textContent==='整节课笔记'),false);
-console.log('PASS: pause-gated note entries toggle with paused/started, hint click toasts without intent');
+assert.equal(noteFooterNode.children.some(n=>n.textContent==='添加整节课笔记'),false,'课堂结束后页脚笔记入口消失');
+console.log('PASS: notes writable while recording without pausing, read-only after stop');
 
 // ---- 笔记编辑/删除意图流：updateNote 含 id、失败留草稿、回执清请求表 ----
 lc.resetSession(false);
@@ -209,14 +201,14 @@ assert.equal(messages.at(-1).name,'deleteNote');
 assert.equal(messages.at(-1).id,'n4');
 console.log('PASS: armed delete state is shared across notes');
 
-// ---- 暂停门控笔记按钮：paused 切换编辑/删除按钮出现与消失 ----
+// ---- 笔记编辑/删除按钮随课堂状态：running 可用（LC-009），stopped 只读 ----
 lc.setState({status:'running',started:true,paused:false});
-assert.equal(lineEntry.querySelector('.line-notes').children[0].children.some(n=>n.textContent==='编辑'),false,'未暂停时笔记不可编辑');
-noteFooterNode=nodes.lines.children.find(n=>n.className==='note-footer');
-assert.equal(noteFooterNode.children.some(n=>n.className==='lesson-note'&&n.children.some(c=>c.textContent==='编辑')),false,'未暂停时页脚笔记不可编辑');
+assert.ok(lineEntry.querySelector('.line-notes').children[0].children.some(n=>n.textContent==='编辑'),'录音中笔记即可编辑');
+lc.setState({status:'stopped',paused:false});
+assert.equal(lineEntry.querySelector('.line-notes').children[0].children.some(n=>n.textContent==='编辑'),false,'课堂结束后笔记编辑按钮消失');
 lc.setState({status:'paused',started:true,paused:true});
-assert.ok(lineEntry.querySelector('.line-notes').children[0].children.some(n=>n.textContent==='编辑'),'恢复暂停后笔记编辑按钮回来');
-console.log('PASS: note edit buttons follow notesEditable gate on paused toggling');
+assert.ok(lineEntry.querySelector('.line-notes').children[0].children.some(n=>n.textContent==='编辑'),'暂停态保持可编辑');
+console.log('PASS: note edit buttons available while running, read-only after stop');
 
 // ---- 合并迁移：后端把 line_id 迁到保留行后，网页按新载荷把笔记挂到保留行 ----
 lc.setNotes([{id:'n5',line_id:2,text:'跟随段落的笔记'}]);
@@ -231,3 +223,46 @@ assert.equal(nodes.lines.children.filter(n=>n.dataset.id==='2').length,0,'被合
 noteFooterNode=nodes.lines.children.find(n=>n.className==='note-footer');
 assert.equal(noteFooterNode.children.some(n=>n.className==='lesson-note'&&n.children[0].textContent.includes('跟随段落的笔记')),false,'迁移笔记不得重复出现在页脚');
 console.log('PASS: merged line_id migration re-anchors note on surviving line after setNotes');
+
+// ---- 合并后继：编号空洞后「合并下一段」仍显示，且载荷带真实下一段 id（LC-009） ----
+lc.resetSession(false);
+lc.setState({status:'running',started:true,paused:false});
+lc.appendLines([{id:1,t:'00:01',text:'第一段'},{id:2,t:'00:05',text:'第二段'},{id:3,t:'00:09',text:'第三段'}]);
+let firstRow=nodes.lines.children.find(n=>n.dataset.id==='1');
+let mergeBtn=firstRow.querySelector('.edit-actions').children.find(n=>n.textContent==='合并下一段');
+assert.ok(mergeBtn,'有下一段时应显示「合并下一段」');
+mergeBtn.listeners.click();
+let mergeMsg=messages.at(-1);
+assert.equal(mergeMsg.name,'mergeLines');
+assert.deepEqual([...mergeMsg.lineIds],[1,2]);
+lc.actionResult({requestId:mergeMsg.requestId,error:''});
+// 模拟原生推送合并结果：删除 2、更新 1，行序出现编号空洞（1,3）
+lc.removeLines([2]);
+lc.appendLines([{id:1,t:'00:01',text:'第一段第二段'}]);
+firstRow=nodes.lines.children.find(n=>n.dataset.id==='1');
+mergeBtn=firstRow.querySelector('.edit-actions').children.find(n=>n.textContent==='合并下一段');
+assert.ok(mergeBtn,'合并产生编号空洞后「合并下一段」仍显示');
+mergeBtn.listeners.click();
+mergeMsg=messages.at(-1);
+assert.deepEqual([...mergeMsg.lineIds],[1,3],'载荷使用真实下一段 id 而非 id+1');
+lc.actionResult({requestId:mergeMsg.requestId,error:''});
+lc.removeLines([3]);
+firstRow=nodes.lines.children.find(n=>n.dataset.id==='1');
+assert.equal(firstRow.querySelector('.edit-actions').children.some(n=>n.textContent==='合并下一段'),false,'末段无下一段时不显示合并按钮');
+console.log('PASS: merge button survives id gap and carries real successor id');
+
+// ---- setMarks：标记疑问后行内按钮变「已标记疑问」，清空后还原 ----
+lc.resetSession(false);
+lc.setState({status:'running',started:true,paused:false});
+lc.appendLines([{id:7,t:'00:01',text:'要标记的段落'}]);
+let markRow=nodes.lines.children.find(n=>n.dataset.id==='7');
+let markBtn=markRow.children[0].children.find(n=>n.className==='mark-btn');
+assert.equal(markBtn.textContent,'标记疑问');
+lc.setMarks([7]);
+assert.equal(markBtn.textContent,'已标记疑问','setMarks 后按钮文案切换为已标记');
+markBtn.listeners.click();
+assert.equal(messages.at(-1).name,'mark','已标记行仍可再次标记');
+assert.equal(messages.at(-1).lineId,7);
+lc.setMarks([]);
+assert.equal(markBtn.textContent,'标记疑问','复习项清空后按钮还原');
+console.log('PASS: setMarks toggles in-line marked state, marked line remains clickable');

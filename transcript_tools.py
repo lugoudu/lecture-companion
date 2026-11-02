@@ -49,8 +49,10 @@ def action(c, path, body):
                     if not isinstance(ids, list) or len(ids) != 2:
                         raise EditError('not_adjacent', '请选择相邻的两段。', 409)
                     a, b = [get_line(i) for i in ids]
-                    if b['id'] != a['id']+1 or d['lines'].index(b) != d['lines'].index(a)+1:
-                        raise EditError('not_adjacent', '只允许合并编号连续的相邻两段。', 409)
+                    # 相邻 = 数组位置相邻。合并保留前行 id 产生编号空洞后，
+                    # 合并产物与后续段仍是“相邻”，可继续向后合并（LC-009）。
+                    if d['lines'].index(b) != d['lines'].index(a)+1:
+                        raise EditError('not_adjacent', '只允许合并相邻的两段。', 409)
                     if a.get('provisional') or b.get('provisional'):
                         raise EditError('line_provisional', '请等待句末校正完成后再合并。', 409)
                     overlap = next((n for n in range(min(len(a['text']), len(b['text'])), 3, -1)
@@ -98,9 +100,7 @@ def action(c, path, body):
                         review['background'] = '\n'.join([l['text'] for l in d['lines'] if l['id'] <= line['id']][-3:])
                         review['pending_line'] = False
             else:
-                # Spec: notes are written while transcription is paused.
-                if not c.PAUSE['flag']:
-                    raise EditError('pause_required', '请先暂停转写，再整理课堂笔记。', 409)
+                # LC-009：录音中即可写笔记（与暂停/开课前一致）；课堂结束仍只读。
                 if path == '/note':
                     value = text_value(body, empty_code='empty_note')
                     line_id = body.get('line_id')

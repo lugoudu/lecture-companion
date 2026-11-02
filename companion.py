@@ -747,7 +747,9 @@ def run_asr(source, model_dir, threads, cfg=None, throttle=False):
     长期累积导致精度漂移，也保证屏幕上每隔一段时间就有新内容）。"""
     cfg = cfg or {}
     if cfg.get('asr_mode', 'streaming') == 'two_pass':
-        from asr_two_pass import TwoPassASR
+        from asr_two_pass import TwoPassASR, parse_vad_params
+        # 配置非法直接抛错交给调用方置 error 状态；不落入下面的回退分支悄悄换引擎。
+        parse_vad_params(cfg)
         try:
             runner = TwoPassASR(cfg, threads)
         except Exception as exc:

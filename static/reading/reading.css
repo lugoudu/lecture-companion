@@ -169,6 +169,7 @@ html, body {
   transition: opacity .15s ease, color .15s ease;
 }
 .line:hover .mark-btn, .line .mark-btn:focus-visible { opacity: 1; }
+.line .mark-btn.marked { opacity: 1; color: var(--mark); }
 .line .mark-btn:hover { color: var(--mark); }
 
 /* ---------- 按钮与链接 ---------- */

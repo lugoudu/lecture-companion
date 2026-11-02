@@ -435,7 +435,15 @@ final class AppModel {
     }
 
     private func run(_ work: @escaping @MainActor (BackendClient) async throws -> Void) {
-        guard let client, !busy else { return }
+        guard let client else {
+            lastError = "后端尚未就绪，请稍候重试。"
+            return
+        }
+        guard !busy else {
+            // 以前这里静默丢弃点击，用户以为“标记/笔记没反应”；给出明确提示。
+            lastError = "正在处理上一项操作，请稍候重试。"
+            return
+        }
         busy = true
         Task { [weak self] in
             guard let self else { return }
@@ -514,6 +522,10 @@ final class AppModel {
     var displayLines: [TranscriptLine] { archive?.lines ?? lines }
     var displayCards: [ConceptCard] { archive?.cards ?? cards }
     var activeReviews: [ReviewItem] { archive?.reviews ?? reviews }
+    /// 阅读页行内「已标记疑问」状态：带未完成复习项的行 id（稳定排序便于差量比较）
+    var displayMarks: [Int] {
+        activeReviews.filter { !$0.done }.compactMap(\.lineId).sorted()
+    }
     var displayKey: String { archive.map { "archive-\($0.sessionId)" } ?? "live-\(sessionID)" }
     var isArchive: Bool { archive != nil }
 
