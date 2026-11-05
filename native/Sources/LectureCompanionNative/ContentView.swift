@@ -28,6 +28,12 @@ struct ContentView: View {
         )) {
             Button("好", role: .cancel) { model.dismissError() }
         } message: { Text(model.lastError ?? "") }
+        .alert("提示", isPresented: Binding(
+            get: { model.notice != nil },
+            set: { if !$0 { model.dismissNotice() } }
+        )) {
+            Button("好", role: .cancel) { model.dismissNotice() }
+        } message: { Text(model.notice ?? "") }
         .frame(minWidth: 980, minHeight: 620)
         .task {
             model.loadSessions()
@@ -305,6 +311,10 @@ struct ContentView: View {
         ToolbarItem(placement: .primaryAction) {
             Menu {
                 Button("导出笔记…") { model.exportNotes() }
+                if model.archiveFile != nil || model.section == .history {
+                    Button("打开录音文件所在文件夹") { model.revealRecordings() }
+                        .help(model.archiveFile != nil ? "在 Finder 中选中这节课的录音文件" : "打开录音文件夹")
+                }
                 Divider()
                 Picker("正文字号", selection: $model.fontScale) {
                     Text("标准").tag(1.0)

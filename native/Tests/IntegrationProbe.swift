@@ -17,6 +17,7 @@ struct IntegrationProbe {
         try IntegrationProbe().testReportProgressDecoding()
         try IntegrationProbe().testSessionsListingDecoding()
         try IntegrationProbe().testRemoveRecordingFamily()
+        try IntegrationProbe().testRecordingFamilyURLs()
         try IntegrationProbe().testDeleteSessionFilesFailure()
         try await IntegrationProbe().testDemoSessionIsolationSettingsAndSafeRestart()
         print("PASS: native settings, card ask, archive isolation, graceful restart")
@@ -182,6 +183,56 @@ struct IntegrationProbe {
         require(AppModel.removeRecordingFamily(ts: "", dataDir: tmp).removed == 0)
         require(AppModel.removeRecordingFamily(ts: ts, dataDir: nil).removed == 0)
         print("PASS: removeRecordingFamily scoped deletion")
+    }
+
+    /// 三点菜单「打开录音文件所在文件夹」：recordingFamilyURLs 与后端 _recording_usage
+    /// 同口径——只枚举 lecture-<ts>.wav 与 lecture-<ts>-part*.wav；同前缀他课、非 WAV、
+    /// 匹配名目录、指向目录外的符号链接一律不选；目录读取失败抛错而非当作"无录音"。
+    func testRecordingFamilyURLs() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appending(path: "lc-probe-reveal-\(UUID().uuidString)")
+        let recordings = tmp.appending(path: "recordings")
+        let outside = tmp.appending(path: "outside")
+        try FileManager.default.createDirectory(at: recordings, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let ts = "20261104-185112-682216"
+        for name in ["lecture-\(ts).wav", "lecture-\(ts)-part001.wav",
+                     "lecture-\(ts)-part002.wav",
+                     "lecture-\(ts)9.wav",                    // 同前缀他课（时间戳更长）
+                     "lecture-\(ts)-part003.md",               // 同前缀但非 WAV
+                     "lecture-\(ts).wav.bak",                  // 主文件名 + 备份后缀
+                     "transcript-\(ts).md",
+                     "lecture-20261020-150532-055240.wav"] {
+            try Data([0x00]).write(to: recordings.appending(path: name))
+        }
+        // 匹配名但是目录：不选
+        try FileManager.default.createDirectory(at: recordings.appending(path: "lecture-\(ts)-part004.wav"),
+                                                withIntermediateDirectories: false)
+        // 符号链接：指向目录内正常文件（选）与指向目录外（不选）
+        try FileManager.default.createSymbolicLink(
+            at: recordings.appending(path: "lecture-\(ts)-part005.wav"),
+            withDestinationURL: recordings.appending(path: "lecture-\(ts)-part002.wav"))
+        let external = outside.appending(path: "target.wav")
+        try Data([0x00]).write(to: external)
+        try FileManager.default.createSymbolicLink(
+            at: recordings.appending(path: "lecture-\(ts)-part006.wav"),
+            withDestinationURL: external)
+        let urls = try AppModel.recordingFamilyURLs(ts: ts, dir: recordings)
+        // ASCII 序 "-"(0x2D) < "."(0x2E)，故 -part* 分段排在主文件之前；选中集合一致即可。
+        require(urls.map(\.lastPathComponent) ==
+                ["lecture-\(ts)-part001.wav", "lecture-\(ts)-part002.wav",
+                 "lecture-\(ts)-part005.wav", "lecture-\(ts).wav"],
+                "只选该课 WAV 家族（含指向目录内的链接），排除他课/非WAV/备份/目录/外链：\(urls.map(\.lastPathComponent))")
+        let blocked = try AppModel.recordingFamilyURLs(ts: "../sessions/x", dir: recordings)
+        require(blocked.isEmpty, "非法 ts 不得枚举任何文件")
+        let emptyTs = try AppModel.recordingFamilyURLs(ts: "", dir: recordings)
+        require(emptyTs.isEmpty, "空 ts 拒绝")
+        do {
+            _ = try AppModel.recordingFamilyURLs(ts: ts, dir: tmp.appending(path: "absent"))
+            require(false, "目录不存在必须抛错，不得当作无录音")
+        } catch {}
+        print("PASS: recordingFamilyURLs scoped enumeration for Finder reveal")
     }
 
     /// LC-007：删除失败必须如实上报（不吞错误、不假装成功），且“后端报告有录音

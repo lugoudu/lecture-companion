@@ -51,6 +51,9 @@ final class AppModel {
     private(set) var sessionID: String = ""
     private(set) var backendLog: [String] = []
     private(set) var lastError: String?
+    /// 非错误类提示（如「这节课没有录音文件」）：仍模态展示，但标题是「提示」
+    /// 而非「操作未完成」，与失败区分。
+    private(set) var notice: String?
     private(set) var noteFile: String?
     private(set) var busy = false
 
@@ -511,6 +514,7 @@ final class AppModel {
     }
 
     func dismissError() { lastError = nil }
+    func dismissNotice() { notice = nil }
 
     /// 测试时可关掉自动收尾，让后端留在原地观察。
     var autoShutdownOnQuit = true
@@ -719,6 +723,75 @@ final class AppModel {
     /// 历史课堂列表加载序号：响应落地前对比，晚到的旧响应一律丢弃，
     /// 避免把已删除的行写回列表。
     private var sessionsRequestSeq = 0
+
+    /// 在 Finder 中定位录音文件（三点菜单「打开录音文件所在文件夹」）：
+    /// 历史目标（archiveFile 非空即算，含报告页异步加载中）选中该课的录音家族，
+    /// 历史列表页则直接打开 recordings 目录。目录缺失、读取失败、打开失败如实报错；
+    /// 该课无录音属正常情形（保存开关可关），打开文件夹后走「提示」而非错误。
+    func revealRecordings() {
+        guard let dir = dataDir?.appending(path: "recordings") else {
+            lastError = "数据目录未知，无法定位录音文件夹。"
+            return
+        }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            lastError = "未找到录音文件夹：\(dir.path)"
+            return
+        }
+        // 历史目标（archiveFile 非空即算，含报告页异步加载中）：选中该课录音家族；
+        // 列表页没有具体会话，直接打开录音文件夹。
+        guard let ts = archiveFile else {
+            guard NSWorkspace.shared.open(dir) else {
+                lastError = "无法打开录音文件夹：" + dir.path
+                return
+            }
+            return
+        }
+        let files: [URL]
+        do {
+            files = try Self.recordingFamilyURLs(ts: ts, dir: dir)
+        } catch {
+            lastError = "读取录音文件夹失败：" + error.localizedDescription
+            return
+        }
+        if files.isEmpty {
+            guard NSWorkspace.shared.open(dir) else {
+                lastError = "无法打开录音文件夹：" + dir.path
+                return
+            }
+            notice = "这节课没有对应的录音文件，已打开录音文件夹。"
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting(files)
+        }
+    }
+
+    /// 枚举某课录音文件 URL：lecture-<ts>.wav 与 lecture-<ts>-part*.wav（与后端
+    /// _recording_usage 同口径，防同前缀他课/非 WAV/备份文件混入），跳过同名目录
+    /// 与解析后指向目录外的符号链接，按文件名排序。ts 校验与 removeRecordingFamily
+    /// 一致（仅数字与连字符）。目录读取失败抛错——调用方必须区分「读取失败」与「无录音」。
+    nonisolated static func recordingFamilyURLs(ts: String, dir: URL) throws -> [URL] {
+        let allowed = CharacterSet(charactersIn: "0123456789-")
+        guard !ts.isEmpty, ts.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return [] }
+        let manager = FileManager.default
+        let resolvedDir = dir.resolvingSymlinksInPath()
+        let names = try manager.contentsOfDirectory(atPath: dir.path)
+        let partPrefix = "lecture-" + ts + "-part"
+        return names.filter { name in
+            name == "lecture-\(ts).wav" || (name.hasPrefix(partPrefix) && name.hasSuffix(".wav"))
+        }
+        .sorted()
+        .compactMap { name -> URL? in
+            let url = dir.appending(path: name)
+            var isDirectory: ObjCBool = false
+            guard manager.fileExists(atPath: url.path, isDirectory: &isDirectory),
+                  !isDirectory.boolValue else { return nil }
+            guard url.resolvingSymlinksInPath().deletingLastPathComponent().path == resolvedDir.path else {
+                return nil
+            }
+            return url
+        }
+    }
 
     /// force 为 true 时绕过在飞请求守卫（删除课堂后必须强刷一次）；
     /// 新请求同时递增序号，使此前在飞的响应过期。

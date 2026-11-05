@@ -116,6 +116,20 @@
       "branch": "task/lc-007-runtime-hardening"
     },
     {
+      "id": "LC-010",
+      "title": "历史课堂三点菜单「打开录音文件所在文件夹」",
+      "status": "done",
+      "owner": "ZCode（用户直接协调，Codex review）",
+      "acceptance": [
+        "历史课堂列表页与归档查看态（含报告页异步加载中）三点菜单出现该入口",
+        "归档态在 Finder 选中该课录音家族（lecture-<ts>.wav 与 -part*.wav，与后端 _recording_usage 同口径），列表页打开 recordings 目录",
+        "同前缀他课/非 WAV/备份后缀/同名目录/目录外符号链接不选；目录读取失败与「无录音」区分提示",
+        "dev.py check 与 native-check 全绿；触及 Swift 另过 build；demo 独立数据目录，不 push"
+      ],
+      "branch": "main",
+      "verification": "AppModel.revealRecordings + recordingFamilyURLs(throws) + notice 提示态；菜单条件 archiveFile != nil || section == .history（覆盖 viewArchivedReport 异步加载窗口）。Codex review 四项 P2 已采纳（精确家族匹配+目录边界、archiveFile 判定、notice 与错误分离、读取失败抛错），主线程枚举性能意见未采纳（目录仅百级文件）。探针新增边界用例全过；check 142 OK、native-check 全绿、build+安装+LC_SMOKE OK。遗留：removeRecordingFamily 仍是宽前缀匹配（既有问题，删除域后果更重，建议另行修复）。"
+    },
+    {
       "id": "LC-009",
       "title": "上课中可标记可笔记、合并可连续、转写段落防细碎",
       "status": "in_progress",
