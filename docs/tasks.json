@@ -156,6 +156,15 @@
       ],
       "branch": "main",
       "verification": "用户报报告页右上角胶囊按钮与主页面不协调。修复：ContentView.swift 工具栏 4 处 .buttonStyle(.glass) 移除（回到听课/历史课堂/重新生成/导出），系统默认工具栏样式接管（与 live 页「课后报告」「新课堂」一致）；归档横幅与 TutorSheet/ReviewView 的页内按钮属不同表面，保持不变。验证：dev.py check 退出码 0、native-check 退出码 0、build 退出码 0，产物已更新至 native/.build/。待人工点验：真实窗口内报告页与听课页工具栏外观一致。"
+    },
+    {
+      "id": "LC-011",
+      "title": "以 MIT 许可证开源",
+      "status": "done",
+      "owner": "lugoudu",
+      "acceptance": [
+        "仓库根目录包含标准 MIT 许可证，README 链接到许可全文"
+      ]
     }
   ]
 }

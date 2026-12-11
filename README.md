@@ -102,3 +102,7 @@ python3 scripts/gen_hotwords.py      # 修改 glossary.json 后同步 hotwords.t
 - [开发、测试与多端协作流程](docs/DEVELOPMENT.md)
 - [旧版网页与命令行使用说明](docs/LEGACY_WEB.md)
 - [待办规划与未来分发方案](docs/FEATURE_BACKLOG.md)
+
+## 开源许可
+
+本项目采用 [MIT 许可证](LICENSE)。
